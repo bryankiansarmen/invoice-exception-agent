@@ -47,6 +47,19 @@ def test_regenerating_removes_old_cases(tmp_path):
     assert (root / "notes.txt").read_text() == "keep"
 
 
+def test_a_failed_replacement_keeps_the_old_seed(tmp_path, monkeypatch):
+    root = tmp_path / "d"
+    write_dataset(root, 7)
+
+    def locked(path):
+        raise PermissionError("file in use")
+
+    monkeypatch.setattr("invoice_agent.storage.shutil.rmtree", locked)
+    with pytest.raises(DatasetError, match="file in use"):
+        write_dataset(root, 8)
+    assert load_seed(root) == 7
+
+
 def test_a_folder_we_did_not_create_is_left_alone(tmp_path):
     (tmp_path / "cases").mkdir()
     (tmp_path / "cases" / "mine.txt").write_text("keep")

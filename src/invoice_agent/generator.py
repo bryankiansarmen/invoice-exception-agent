@@ -27,6 +27,7 @@ from invoice_agent.terms import (
     TaxExempt,
     Term,
     boilerplate,
+    is_active,
     to_clause,
 )
 
@@ -109,6 +110,7 @@ class _Draft:
     charges: list[Charge] = field(default_factory=list)
     tax_bp: int = VAT_BP
     added_to_total: int = 0
+    clause_ids: list[str] = field(default_factory=list)
     earlier_number: str | None = None
     term: Term | None = None
     needs_contract: bool = False
@@ -152,6 +154,10 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     order = _order(rng, order_number, supplier_id, ordered_on, products[:3])
     decoy = _order(rng, decoy_number, supplier_id, decoy_ordered_on, products[3:])
 
+    # One pool for every clause, so a number does not show which clauses matter.
+    clause_ids = [f"{section}.{part}" for section in range(1, 10) for part in range(1, 4)]
+    rng.shuffle(clause_ids)
+
     draft = _Draft(
         order=order,
         decoy=decoy,
@@ -161,6 +167,7 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         order_number=order.number,
         prices={line.sku: line.unit_price for line in order.lines},
         received={line.sku: line.quantity for line in order.lines},
+        clause_ids=clause_ids,
     )
     _PLANTERS[spec.exception_type](rng, draft, spec)
 
@@ -207,8 +214,14 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
             lines=tuple(ReceiptLine(sku=x.sku, quantity=x.quantity) for x in decoy.lines),
         ),
     ]
-    terms = (draft.term,) if draft.term else ()
-    clauses = [*boilerplate(rng.choice((1, 6))), *(to_clause(term) for term in terms)]
+    terms = [draft.term] if draft.term else []
+    terms += _irrelevant_terms(rng, draft, spec)
+    # Sorted by number, so the position does not show which term decides the case.
+    terms.sort(key=lambda t: t.clause_id)
+    clauses = [
+        *(c.model_copy(update={"clause_id": clause_ids.pop()}) for c in boilerplate(1)),
+        *(to_clause(term) for term in terms),
+    ]
     case = Case(
         case_id=case_id,
         layout=rng.randrange(LAYOUTS),
@@ -231,7 +244,7 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         payable=_payable(draft),
         needs_contract=draft.needs_contract,
         clause_id=draft.term.clause_id if draft.term and draft.needs_contract else None,
-        terms=terms,
+        terms=tuple(terms),
     )
     return case, answer
 
@@ -307,7 +320,7 @@ def _invoice(
 def _plant_clean(rng: Random, draft: _Draft, spec: _Spec) -> None:
     if spec.variant == "unused_increase":
         draft.term = PriceIncrease(
-            **_clause_dates(rng, draft.issue_date, "active"), max_bp=rng.choice(LIMITS_BP)
+            **_clause_dates(rng, draft, "active"), max_bp=rng.choice(LIMITS_BP)
         )
 
 
@@ -320,7 +333,7 @@ def _plant_unit_price(rng: Random, draft: _Draft, spec: _Spec) -> None:
     if spec.variant == "no_clause":
         return
     draft.needs_contract = True
-    draft.term = PriceIncrease(**_clause_dates(rng, draft.issue_date, spec.variant), max_bp=max_bp)
+    draft.term = PriceIncrease(**_clause_dates(rng, draft, spec.variant), max_bp=max_bp)
     if spec.variant in ("within", "over_cap"):
         draft.owed_extra = line.quantity * min(increase, limit)
 
@@ -334,7 +347,7 @@ def _plant_quantity(rng: Random, draft: _Draft, spec: _Spec) -> None:
         draft.owed_extra = -shortfall * line.unit_price
     if spec.variant != "no_clause":
         draft.needs_contract = True
-        draft.term = ShortDelivery(**_clause_dates(rng, draft.issue_date, "active"), max_bp=max_bp)
+        draft.term = ShortDelivery(**_clause_dates(rng, draft, "active"), max_bp=max_bp)
 
 
 def _plant_charge(rng: Random, draft: _Draft, spec: _Spec) -> None:
@@ -346,7 +359,7 @@ def _plant_charge(rng: Random, draft: _Draft, spec: _Spec) -> None:
         return
     draft.needs_contract = True
     draft.term = PermittedCharge(
-        **_clause_dates(rng, draft.issue_date, spec.variant), description=description, cap=cap
+        **_clause_dates(rng, draft, spec.variant), description=description, cap=cap
     )
     if spec.variant in ("within", "over_cap"):
         draft.owed_extra = min(amount, cap)
@@ -356,7 +369,7 @@ def _plant_tax_total(rng: Random, draft: _Draft, spec: _Spec) -> None:
     if spec.variant == "exempt":
         # The invoice bills the usual VAT although the contract exempts it.
         draft.needs_contract = True
-        draft.term = TaxExempt(**_clause_dates(rng, draft.issue_date, "active"))
+        draft.term = TaxExempt(**_clause_dates(rng, draft, "active"))
     elif spec.variant == "wrong_tax":
         draft.tax_bp = rng.choice((1300, 1500, 1800, 2100))
     else:
@@ -381,6 +394,16 @@ _PLANTERS = {
     ExceptionType.ORDER_NUMBER: _plant_order_number,
 }
 
+_TERM_KINDS = (PriceIncrease, PermittedCharge, ShortDelivery, TaxExempt)
+# Clean cases are listed because `unused_increase` already has a price increase.
+_KIND_THAT_DECIDES = {
+    ExceptionType.CLEAN: PriceIncrease,
+    ExceptionType.UNIT_PRICE: PriceIncrease,
+    ExceptionType.QUANTITY: ShortDelivery,
+    ExceptionType.CHARGE: PermittedCharge,
+    ExceptionType.TAX_TOTAL: TaxExempt,
+}
+
 
 def _departure(rng: Random, spec: _Spec, limit: int, step: int) -> int:
     """How far the invoice departs from what was agreed, in multiples of `step` off the limit."""
@@ -391,8 +414,49 @@ def _departure(rng: Random, spec: _Spec, limit: int, step: int) -> int:
     return limit - rng.randint(1, limit // step - 1) * step
 
 
-def _clause_dates(rng: Random, issue_date: date, variant: str) -> dict:
+def _irrelevant_terms(rng: Random, draft: _Draft, spec: _Spec) -> list[Term]:
+    """Terms that a reader must rule out. None of them changes the type or the amount."""
+    own_kind = _KIND_THAT_DECIDES.get(spec.exception_type)
+    kinds = [k for k in _TERM_KINDS if k is not own_kind]
+    terms = [_irrelevant_term(rng, draft, kind) for kind in rng.sample(kinds, rng.randint(2, 3))]
+    if draft.charges:
+        terms.append(_irrelevant_term(rng, draft, PermittedCharge))
+    if draft.needs_contract and is_active(draft.term, draft.issue_date) and rng.random() < 0.6:
+        terms.append(_earlier_version(rng, draft))
+    return terms
+
+
+def _irrelevant_term(rng: Random, draft: _Draft, kind: type) -> Term:
+    if kind is TaxExempt:
+        # An active exemption would change the amount of any invoice.
+        return TaxExempt(**_clause_dates(rng, draft, rng.choice(("expired", "not_yet"))))
+    dates = _clause_dates(rng, draft, rng.choice(("active", "active", "expired", "not_yet")))
+    if kind is PermittedCharge:
+        billed = {charge.description for charge in draft.charges}
+        description = rng.choice([c for c in CHARGES if c not in billed])
+        return PermittedCharge(**dates, description=description, cap=rng.randint(10, 50) * 10_000)
+    return kind(**dates, max_bp=rng.choice(LIMITS_BP))
+
+
+def _earlier_version(rng: Random, draft: _Draft) -> Term:
+    """The deciding term as it stood before, with another limit where it has one."""
+    term = draft.term
+    end = _days_before(rng, term.start, 1, 30)
+    changes = {
+        "clause_id": draft.clause_ids.pop(),
+        "start": _days_before(rng, end, 90, 300),
+        "end": end,
+    }
+    if isinstance(term, PriceIncrease | ShortDelivery):
+        changes["max_bp"] = rng.choice([bp for bp in LIMITS_BP if bp != term.max_bp])
+    elif isinstance(term, PermittedCharge):
+        changes["cap"] = term.cap + rng.randint(1, 10) * 10_000
+    return term.model_copy(update=changes)
+
+
+def _clause_dates(rng: Random, draft: _Draft, variant: str) -> dict:
     """A clause ID, with dates that exclude the invoice date only for `expired` and `not_yet`."""
+    issue_date = draft.issue_date
     if variant == "expired":
         end = _days_before(rng, issue_date, 1, 45)
         start = _days_before(rng, end, 90, 300)
@@ -402,9 +466,7 @@ def _clause_dates(rng: Random, issue_date: date, variant: str) -> dict:
     else:
         start = _days_before(rng, issue_date, 0, 120)
         end = issue_date + timedelta(days=rng.randint(0, 180))
-    # Sections 4 and 5 are never used by the boilerplate.
-    clause_id = f"{rng.randint(4, 5)}.{rng.randint(1, 3)}"
-    return {"clause_id": clause_id, "start": start, "end": end}
+    return {"clause_id": draft.clause_ids.pop(), "start": start, "end": end}
 
 
 def _days_before(rng: Random, day: date, fewest: int, most: int) -> date:

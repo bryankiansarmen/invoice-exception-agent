@@ -37,6 +37,9 @@ All data is synthetic, and the company names are invented. There are 120 cases: 
 In 45 cases, the correct amount depends on a contract clause, such as a price increase with a limit or
 a surcharge that has expired. Some of those invoices are payable exactly as billed.
 
+Every contract also has terms that do not decide the case, such as an expired limit or a cap on a
+different charge.
+
 Each case has a JSON record and an invoice PDF in one of three layouts. Answers are in a separate
 folder. The same seed always produces the same cases.
 
@@ -46,7 +49,9 @@ folder. The same seed always produces the same cases.
 - 40 held-back cases is a small sample, so a few cases can move a percentage a lot.
 - Each case has at most one planted error. Real invoices can have several.
 - The baseline reads structured JSON, not the PDFs, so reading errors are not measured yet.
-- Each contract term type has only two wordings, so the contracts vary less than real ones.
+- Each contract term type has only two wordings. A program written for those exact sentences could
+  read every clause, so beating this baseline does not prove that an AI agent is needed. The contracts
+  need more varied wording before the agent is scored on them.
 
 ## Setup
 

@@ -80,9 +80,59 @@ def test_tax_and_total_mistakes_always_overbill():
             assert case.invoice.total > answer.payable
 
 
+def test_every_contract_has_terms_that_do_not_decide_the_case():
+    for _, answer in CASES:
+        others = [t for t in answer.terms if t.clause_id != answer.clause_id]
+        assert len(others) >= 2, answer
+
+
+@pytest.mark.parametrize("seed", [1, 7, 2026])
+def test_only_the_named_clause_affects_the_answer(seed):
+    for case, answer in generate(seed):
+        named = tuple(t for t in answer.terms if t.clause_id == answer.clause_id)
+        assert solve(case, named) == (answer.exception_type, answer.payable), answer
+
+
+def test_clause_numbers_do_not_show_which_clauses_are_terms():
+    term_sections, other_sections = set(), set()
+    for case, answer in CASES:
+        term_ids = {t.clause_id for t in answer.terms}
+        for clause in case.contract.clauses:
+            sections = term_sections if clause.clause_id in term_ids else other_sections
+            sections.add(clause.clause_id.split(".")[0])
+    assert term_sections == other_sections
+
+
+def test_the_kinds_of_term_do_not_show_the_exception_type():
+    kinds = {t: set() for t in ExceptionType}
+    for _, answer in CASES:
+        kinds[answer.exception_type] |= {term.kind for term in answer.terms}
+    assert all(len(found) == 4 for found in kinds.values()), kinds
+
+
+@pytest.mark.parametrize("seed", [1, 7, 2026])
+def test_an_inactive_deciding_clause_is_the_only_one_that_could_be_cited(seed):
+    for _, answer in generate(seed):
+        if answer.variant in {"expired", "not_yet"}:
+            (named,) = [t for t in answer.terms if t.clause_id == answer.clause_id]
+            subject = (named.kind, getattr(named, "description", None))
+            subjects = [(t.kind, getattr(t, "description", None)) for t in answer.terms]
+            assert subjects.count(subject) == 1, answer
+
+
+def test_some_deciding_clauses_replaced_an_earlier_version():
+    replaced = set()
+    for case, answer in CASES:
+        for named in (t for t in answer.terms if t.clause_id == answer.clause_id):
+            for other in answer.terms:
+                if other.kind == named.kind and other.end < named.start <= case.invoice.issue_date:
+                    replaced.add(named.kind)
+    assert len(replaced) == 4
+
+
 def _used_and_limit(case, answer):
     """How far the invoice departs from the order, and the limit, both scaled by 10,000."""
-    (term,) = answer.terms
+    (term,) = [t for t in answer.terms if t.clause_id == answer.clause_id]
     if answer.exception_type is ExceptionType.CHARGE:
         return case.invoice.charges[0].amount, term.cap
     skus = {line.sku for line in case.invoice.lines}

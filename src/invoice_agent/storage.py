@@ -32,11 +32,12 @@ def write_dataset(root: Path, seed: int) -> None:
     ]
     try:
         root.mkdir(parents=True, exist_ok=True)
-        # Written first, so an interrupted run leaves a folder that a rerun may replace.
-        _write_record(root / _MANIFEST, _Manifest(seed=seed))
         for name in (_CASES, _ANSWERS):
             if (root / name).exists():
                 shutil.rmtree(root / name)
+        # Written after the old cases are gone, so they are never labelled with the new seed,
+        # and before the new ones, so a rerun may replace an interrupted dataset.
+        _write_record(root / _MANIFEST, _Manifest(seed=seed))
         (root / _ANSWERS).mkdir()
         # Answers come first, so scoring a half-written dataset reports the missing cases.
         for _, answer, _ in dataset:
