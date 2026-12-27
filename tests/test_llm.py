@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fakes import FakeModel, says
 
@@ -59,3 +61,14 @@ def test_a_folder_that_cannot_be_used_is_explained(tmp_path):
     (tmp_path / "file").write_text("a file")
     with pytest.raises(ModelError, match="Could not save"):
         SavedReplies(FakeModel([says("one")]), tmp_path / "file").generate(REQUEST)
+
+
+def test_a_reply_saved_before_times_were_kept_still_loads(tmp_path):
+    fake = FakeModel([says("one")])
+    SavedReplies(fake, tmp_path).generate(REQUEST)
+    (file,) = tmp_path.iterdir()
+    content = json.loads(file.read_text(encoding="utf-8"))
+    del content["seconds"]
+    file.write_text(json.dumps(content), encoding="utf-8")
+    assert SavedReplies(fake, tmp_path).generate(REQUEST).seconds == 0
+    assert len(fake.requests) == 1

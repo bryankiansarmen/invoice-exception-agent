@@ -27,7 +27,7 @@ about the amount when a contract clause decides it. That gap is what the agent h
 charge Fuel surcharge   billed PHP 4,575.00   allowed PHP 4,400.00
 Clause 6.3, as changed by Amendment 2
 Proposed total: PHP 4,843,328.00
-Model calls: 7 (16,559 tokens in, 1,783 out)
+Model calls: 5 (10,791 tokens in, 1,771 out)
 ```
 
 1. A Gemini model copies the fields from the invoice PDF. The program checks the date, amounts, item
@@ -51,12 +51,36 @@ clause and amendment with the answers.
 | First | 8/10 | 58 |
 | After one prompt change | 10/10 | 45 |
 | After stricter checks from a code review | 10/10 | 50 |
+| With the new contract search, and long contracts in three of the ten cases | 10/10 | 52 |
 
 Both misses were cases that no clause covers. The model kept searching until it ran out of replies, so
 they went to a person with no amount proposed. The prompt now tells it when to stop searching.
 
-This is a check that the agent works, not a score. The prompt was changed after seeing these cases.
-The next step is to score the agent on all 120 cases.
+This is a check that the agent works, not a score. The prompt was changed after seeing these cases,
+and all four runs use the same ten. The next step is to score the agent on all 120 cases.
+
+## Contract search
+
+The agent finds clauses in PostgreSQL in two ways: by the words they contain, and by their meaning,
+using a small model that turns text into numbers. The two lists are merged, and a second small model
+puts the best ten in order. The agent sees the first five. Both models run on your computer.
+
+This is how often the clause that a case needs is in those five results:
+
+| Search | Ordinary contracts | Long contracts |
+| --- | --- | --- |
+| Shared words (the old search) | 44/51 (86.3%) | 20/42 (47.6%) |
+| Full text | 44/51 (86.3%) | 28/42 (66.7%) |
+| Meaning | 41/51 (80.4%) | 32/42 (76.2%) |
+| Full text and meaning, merged | 44/51 (86.3%) | 29/42 (69.0%) |
+| Merged, top 10 reordered (used by the agent) | 44/51 (86.3%) | 30/42 (71.4%) |
+
+- In long contracts, the new search finds the clause more often than the old one. In ordinary
+  contracts there is no difference.
+- Meaning alone did slightly better than the merged search in long contracts and slightly worse in
+  ordinary ones. The gaps are two or three queries, which is too few to choose between them.
+- The test uses three fixed queries for each of 31 development cases. The agent writes its own
+  queries and can search again, so this does not show how often the agent finds the clause.
 
 ## The data
 
@@ -75,8 +99,8 @@ All data is synthetic, and the company names are invented. There are 120 cases: 
 In 45 cases, the correct amount depends on a contract clause, such as a price increase with a limit or
 a surcharge that has expired. Some of those invoices are payable exactly as billed.
 
-Each contract has 40 to 60 numbered clauses. Most are ordinary contract text that does not affect
-payment. Every contract also has terms that do not decide the case, such as an expired limit or a cap
+There are 57 ordinary contracts with 40 to 60 numbered clauses, and 63 long ones with 171 to 210. Most
+clauses are ordinary contract text that does not affect payment. Every contract also has terms that do not decide the case, such as an expired limit or a cap
 on a different charge.
 
 Amendments at the end of each contract change a limit or a date in an earlier clause from a given
@@ -95,7 +119,8 @@ folder. The same seed always produces the same cases.
 - An invoice with a tax exemption in its contract can look clean, so the agent does not read the
   contract and misses it.
 - The agent uses one contract clause per case.
-- Contract search matches words, not meaning.
+- Contract search can miss the clause, most often in a long contract. The agent can search again with
+  other words, but nothing tells it that a clause was missed.
 - The checks prove that a clause says what the agent claims, not that it is the right clause. A person
   still has to judge that.
 - An invoice that lists the same item twice goes to a person, and so does a clause with two amendments
@@ -105,7 +130,7 @@ folder. The same seed always produces the same cases.
 - Each case has at most one planted error. Real invoices can have several.
 - The baseline reads structured JSON, not the PDFs, so reading errors are not measured yet.
 - The contracts are still built from templates. Real contracts vary far more in wording and structure.
-- The longest contract is about 1,100 words, so a whole contract still fits in one prompt. An agent
+- The longest contract is about 4,200 words, so a whole contract still fits in one prompt. An agent
   that searches the contract may not beat a single prompt that contains all of it. A later step will
   compare the two.
 
@@ -127,16 +152,62 @@ invoice-agent baseline    # scores them and writes results/
 pytest
 ```
 
-To run the agent, create a Gemini API key in Google AI Studio, in a project with billing turned off, and
-put it in the `GEMINI_API_KEY` environment variable. Then:
+The tests that need a database are skipped unless `TEST_DATABASE_URL` is set. They only need the
+database from the next section:
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
+```
+
+### Running the agent
+
+You need Docker, and a Gemini API key from Google AI Studio, in a project with billing turned off. Put
+the key in the `GEMINI_API_KEY` environment variable. Then:
 
 ```
+docker compose up -d      # starts PostgreSQL and Phoenix
+invoice-agent index       # stores the contracts for searching
 invoice-agent run case-001
 ```
 
+The first `index` downloads the two search models, about 150 MB, to `.cache/invoice-agent` in your home
+folder. Set `FASTEMBED_CACHE_PATH` to use another folder. Run `index` again after `generate`.
+
 Google may use free-tier requests to improve its products, so send only synthetic data. Replies are
 saved in `.replies/`, and running the same case again uses them instead of sending new requests. The
-tests use no key and no network.
+tests use no key and no outside service.
+
+To run the agent without a database, add `--search words`, which uses the old search.
+
+To run the agent in Docker too, create the cases with `invoice-agent generate`, then:
+
+```
+docker compose run --rm app index
+docker compose run --rm app run case-001
+```
+
+### Looking at a run
+
+Phoenix shows each step of a run: what the model was sent, what it answered, its tokens, and every
+tool call. The app in Docker sends this by itself. Otherwise, set the address first:
+
+```powershell
+$env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:6006"
+invoice-agent run case-001
+```
+
+Then open http://127.0.0.1:6006, choose the project `invoice-agent`, and open the trace named after the
+case. Traces stay on your computer. They leave out the API key and the PDF file, but they include the
+invoice fields and contract clauses.
+
+### Measuring
+
+`invoice-agent search-score` measures the contract search and writes `results/search.md`. It needs the
+database and the index, but no key.
+
+### Options
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
-`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`) and `--replies`.
+`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies` and `--search`.
+`index` and `search-score` take `--data`, and `search-score` also takes `--out`. `index`, `search-score`
+and `run` take `--database`, or read the address from `DATABASE_URL`.

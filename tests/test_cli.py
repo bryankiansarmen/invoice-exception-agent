@@ -3,11 +3,12 @@ import json
 import sys
 
 import pytest
-from fakes import FakeModel, call, printed, says
+from fakes import FakeEmbedder, FakeModel, FakeReranker, call, printed, says
 
 from invoice_agent import cli
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError
+from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 
 
@@ -43,11 +44,11 @@ def run(dataset, tmp_path, monkeypatch):
     """Run the command for one case with a fake model that gives these replies."""
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
-    def run(case_id, *replies):
+    def run(case_id, *replies, search=("--search", "words")):
         fake = FakeModel(replies)
         monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
         folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
-        return main(["run", case_id, *folders]), fake
+        return main(["run", case_id, *folders, *search]), fake
 
     return run
 
@@ -114,3 +115,82 @@ def test_run_prints_text_that_the_console_cannot_show(run, dataset, monkeypatch)
     code, _ = run(case.case_id, says(printed(case.invoice, total="\u20b1\u4e00")))
     console.flush()
     assert code == 0 and b"Needs a person" in console.buffer.getvalue()
+
+
+OFF = "postgresql://postgres:postgres@127.0.0.1:1/postgres"
+
+
+@pytest.fixture
+def local_models(monkeypatch):
+    monkeypatch.setattr(cli, "LocalEmbedder", FakeEmbedder)
+    monkeypatch.setattr(cli, "LocalReranker", FakeReranker)
+
+
+@pytest.mark.parametrize("from_environment", [True, False])
+def test_run_with_the_database_off_uses_no_requests(
+    run, dataset, local_models, from_environment, monkeypatch, capsys
+):
+    if from_environment:
+        monkeypatch.setenv("DATABASE_URL", OFF)
+    options = () if from_environment else ("--database", OFF)
+    code, fake = run(_case(dataset, "dev", "plain").case_id, search=options)
+    assert code == 2 and fake.requests == []
+    assert "docker compose up -d" in capsys.readouterr().err
+
+
+def test_index_with_the_database_off_is_explained(dataset, local_models, capsys):
+    assert main(["index", "--data", str(dataset), "--database", OFF]) == 2
+    assert "docker compose up -d" in capsys.readouterr().err
+
+
+def test_run_searches_the_index(run, dataset, local_models, database_url, capsys):
+    case = _case(dataset, "dev", "no_clause")
+    database = ("--database", database_url)
+    code, fake = run(case.case_id, search=database)
+    assert code == 2 and fake.requests == []
+    assert "invoice-agent index" in capsys.readouterr().err
+
+    clauses = sum(len(c.contract.clauses) for c in load_cases(dataset))
+    assert main(["index", "--data", str(dataset), *database]) == 0
+    assert f"{clauses:,} clauses" in capsys.readouterr().out
+
+    clause = case.contract.clauses[0]
+    search = call("search_contract", query=clause.clause_id)
+    submit = call("submit_finding", clause_id=None, reason="None fits.")
+    code, fake = run(case.case_id, says(printed(case.invoice)), search, submit, search=database)
+    assert code == 0
+    best, *_ = fake.requests[-1].messages[-1].text.splitlines()
+    assert json.loads(best) == clause.model_dump()
+
+
+@pytest.mark.parametrize("missing", [FakeEmbedder, FakeReranker])
+def test_a_missing_search_model_is_noticed_before_any_request(
+    run, dataset, local_models, database_url, missing, monkeypatch, capsys
+):
+    database = ("--database", database_url)
+    index = ["index", "--data", str(dataset), *database]
+    assert main(index) == 0
+
+    def load(self):
+        raise SearchError("Could not load the model.")
+
+    monkeypatch.setattr(missing, "load", load)
+    code, fake = run(_case(dataset, "dev", "no_clause").case_id, search=database)
+    assert code == 2 and fake.requests == []
+    assert capsys.readouterr().err == "Could not load the model.\n"
+    assert main(index) == 2
+
+
+def test_search_score_saves_the_table(dataset, local_models, database_url, tmp_path, capsys):
+    folders = ("--data", str(dataset), "--database", database_url)
+    results = ("--out", str(tmp_path / "results"))
+    assert main(["search-score", *folders, *results]) == 2
+    assert "invoice-agent index" in capsys.readouterr().err
+    assert not (tmp_path / "results").exists()
+
+    assert main(["index", *folders]) == 0
+    assert main(["search-score", *folders, *results]) == 0
+    table = (tmp_path / "results" / "search.md").read_text("utf-8")
+    assert table in capsys.readouterr().out
+    saved = json.loads((tmp_path / "results" / "search.json").read_text("utf-8"))
+    assert len(saved["scores"]) == 10

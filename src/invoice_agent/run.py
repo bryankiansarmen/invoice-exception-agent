@@ -4,13 +4,16 @@ import asyncio
 from collections import Counter
 from typing import Literal
 
+from opentelemetry import trace
+
 from invoice_agent.agent import investigate
 from invoice_agent.base import Record
 from invoice_agent.extraction import ExtractionError, extract_invoice
-from invoice_agent.llm import Model, Reply
+from invoice_agent.llm import Model, Reply, TracedModel
 from invoice_agent.matching import Settlement, match_invoice, settle
 from invoice_agent.models import CaseRecords, ExceptionType
 from invoice_agent.money import format_php
+from invoice_agent.search import Search
 
 
 class Result(Record):
@@ -25,9 +28,25 @@ class Result(Record):
     model_calls: int
     input_tokens: int
     output_tokens: int
+    model_seconds: float
 
 
-def run_case(case_id: str, records: CaseRecords, pdf: bytes, model: Model) -> Result:
+def run_case(
+    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search
+) -> Result:
+    with trace.get_tracer(__name__).start_as_current_span(case_id) as span:
+        span.set_attribute("openinference.span.kind", "AGENT")
+        result = _run_case(case_id, records, pdf, TracedModel(model), search)
+        span.set_attribute("output.value", to_text(result))
+        for name in ("status", "exception_type", "clause_id", "amended_by"):
+            if (value := getattr(result, name)) is not None:
+                span.set_attribute(f"result.{name}", str(value))
+        return result
+
+
+def _run_case(
+    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search
+) -> Result:
     try:
         invoice, reply = extract_invoice(pdf, records, model)
     except ExtractionError as error:
@@ -49,7 +68,7 @@ def run_case(case_id: str, records: CaseRecords, pdf: bytes, model: Model) -> Re
         reason = "No single order on file matches this invoice."
         return Result(**known, status="needs_person", reason=reason, **_usage((reply,)))
 
-    investigation = asyncio.run(investigate(invoice, records, match, model))
+    investigation = asyncio.run(investigate(invoice, records, match, model, search))
     usage = _usage((reply, *investigation.replies))
     finding = investigation.finding
     if finding is None:
@@ -97,9 +116,10 @@ def _clause_line(result: Result) -> str:
     return line
 
 
-def _usage(replies: tuple[Reply, ...]) -> dict[str, int]:
+def _usage(replies: tuple[Reply, ...]) -> dict[str, float]:
     return {
         "model_calls": len(replies),
         "input_tokens": sum(reply.input_tokens for reply in replies),
         "output_tokens": sum(reply.output_tokens for reply in replies),
+        "model_seconds": sum((reply.seconds for reply in replies), 0.0),
     }

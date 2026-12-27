@@ -11,6 +11,10 @@ from invoice_agent.wording import AMENDMENTS, STANDING
 CASES = generate(seed=7)
 
 
+def _long(case):
+    return len(case.contract.clauses) > 100
+
+
 @pytest.mark.parametrize("seed", [1, 7, 2026])
 def test_answers_match_an_independent_calculation(seed):
     for case, answer in generate(seed):
@@ -57,10 +61,40 @@ def test_contract_states_every_term_and_amendment_in_its_own_split():
         assert set(STANDING) <= {c.text for c in case.contract.clauses}
 
 
-def test_contracts_are_long_and_in_number_order():
+def test_long_contracts_are_spread_evenly():
+    def count(*, split, contract):
+        cases = [
+            c for c, a in CASES if a.split == split and (a.clause_id is not None or not contract)
+        ]
+        return sum(map(_long, cases)), len(cases)
+
+    assert count(split="dev", contract=False) == (39, 80)
+    assert count(split="held_back", contract=False) == (24, 40)
+    assert count(split="dev", contract=True) == (14, 31)
+    assert count(split="held_back", contract=True) == (8, 14)
+
+
+def test_long_contracts_have_170_to_210_clauses_with_no_repeats():
+    for case, _ in CASES:
+        if _long(case):
+            clauses = case.contract.clauses
+            assert 170 <= len(clauses) <= 210
+            assert len({c.clause_id for c in clauses}) == len(clauses)
+            assert len({c.text for c in clauses}) == len(clauses)
+
+
+def test_product_names_fit_their_sentence():
+    texts = {c.text for case, _ in CASES for c in case.contract.clauses}
+    freight = "is arranged by the Supplier, who chooses the carrier and books the vehicle."
+    assert f"Freight for copy paper A4, ream {freight}" in texts
+    assert f"Freight for LED tube lamp, 18 W {freight}" in texts
+    assert any(text.startswith("Copy paper A4, ream is stored") for text in texts)
+
+
+def test_clauses_are_in_number_order():
     for case, _ in CASES:
         ids = [c.clause_id for c in case.contract.clauses]
-        assert 40 <= len(ids) == len(set(ids)) <= 60
+        assert _long(case) or 40 <= len(ids) == len(set(ids)) <= 60
         amendments = [i for i in ids if i.startswith("A")]
         main = [i for i in ids if not i.startswith("A")]
         assert ids == main + amendments
@@ -206,17 +240,23 @@ def test_only_the_named_clause_affects_the_answer(seed):
         )
 
 
-def test_clause_numbers_do_not_show_which_clauses_are_terms():
-    term_sections, other_sections = set(), set()
-    for case, answer in CASES:
-        term_ids = {t.clause_id for t in answer.terms}
-        amendment_ids = {a.clause_id for a in answer.amendments}
-        for clause in case.contract.clauses:
-            if clause.clause_id in amendment_ids:
+@pytest.mark.parametrize(("long", "sections"), [(False, 20), (True, 60)])
+def test_clause_numbers_do_not_show_which_clauses_are_terms(long, sections):
+    thirds = {"terms": Counter(), "others": Counter()}
+    for seed in range(3):
+        for case, answer in generate(seed):
+            if _long(case) is not long:
                 continue
-            sections = term_sections if clause.clause_id in term_ids else other_sections
-            sections.add(clause.clause_id.split(".")[0])
-    assert term_sections == other_sections
+            term_ids = {t.clause_id for t in answer.terms}
+            for clause in case.contract.clauses:
+                if clause.clause_id.startswith("A"):
+                    continue
+                section = int(clause.clause_id.split(".")[0])
+                assert 1 <= section <= sections
+                group = "terms" if clause.clause_id in term_ids else "others"
+                thirds[group][(section - 1) * 3 // sections] += 1
+    for counts in thirds.values():
+        assert all(0.25 < counts[n] / counts.total() < 0.42 for n in range(3)), thirds
 
 
 def test_the_kinds_of_term_do_not_show_the_exception_type():

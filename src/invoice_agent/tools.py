@@ -12,13 +12,14 @@ from mcp.types import ToolAnnotations
 from invoice_agent.base import Clause, Record
 from invoice_agent.models import CaseRecords, PurchaseOrder
 from invoice_agent.money import format_php
+from invoice_agent.search import Search
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 _MONEY = {"unit_price", "amount", "subtotal", "tax", "total"}
 _TOKEN = re.compile(r"a?\d+(?:\.\d+)*|[a-z]+")
 
 
-def build_server(records: CaseRecords) -> MCPServer:
+def build_server(records: CaseRecords, search: Search) -> MCPServer:
     server = MCPServer("invoice-records", log_level=None)
     orders = {order.number: order for order in records.orders}
     clauses = {clause.clause_id: clause for clause in records.contract.clauses}
@@ -41,12 +42,12 @@ def build_server(records: CaseRecords) -> MCPServer:
 
     @server.tool(annotations=_READ_ONLY)
     def search_contract(query: str) -> list[dict[str, Any]]:
-        """Find the contract clauses that share the most words with the query, best first.
+        """Find contract clauses by topic or by clause number, best first.
 
         Amendments are separate clauses that name the number of the clause they change, so
         search for a clause number, such as "6.3", to find its amendments.
         """
-        return [show(clause) for clause in search_clauses(records.contract.clauses, query)]
+        return [show(clause) for clause in search(query)]
 
     @server.tool(annotations=_READ_ONLY)
     def get_clause(clause_id: str) -> dict[str, Any]:
@@ -59,6 +60,7 @@ def build_server(records: CaseRecords) -> MCPServer:
 
 
 def search_clauses(clauses: tuple[Clause, ...], query: str, limit: int = 5) -> list[Clause]:
+    """The clauses that share the most words with the query. Kept to compare other searches with."""
     words = [_words(f"{clause.clause_id} {clause.text}") for clause in clauses]
     frequency = Counter(word for found in words for word in found)
     wanted = _words(query)

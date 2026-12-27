@@ -1,9 +1,10 @@
 import asyncio
 import json
+import logging
 from datetime import timedelta
 
 import pytest
-from fakes import FakeModel, call, calls, says
+from fakes import FakeModel, call, calls, says, word_search
 
 from invoice_agent.agent import MAX_MODEL_CALLS, investigate
 from invoice_agent.base import Clause
@@ -11,6 +12,7 @@ from invoice_agent.generator import generate
 from invoice_agent.matching import match_invoice, settle
 from invoice_agent.models import ExceptionType
 from invoice_agent.money import format_php
+from invoice_agent.search import SearchError
 from invoice_agent.terms import amend
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
@@ -21,10 +23,12 @@ CASE, ANSWER = next(
 )
 
 
-def _investigate(replies, case=CASE):
+def _investigate(replies, case=CASE, search=None):
     fake = FakeModel(replies)
     match = match_invoice(case.invoice, case.records)
-    return asyncio.run(investigate(case.invoice, case.records, match, fake)), fake
+    return asyncio.run(
+        investigate(case.invoice, case.records, match, fake, search or word_search(case.records))
+    ), fake
 
 
 def _right(answer=ANSWER, case=CASE, **changes):
@@ -217,6 +221,17 @@ def test_a_reply_without_a_call_is_asked_for_one(text):
     # Gemini refuses a message with nothing in it.
     assert all(m.text or m.tool_calls for m in fake.requests[-1].messages)
     assert result.finding is not None
+
+
+def test_a_search_that_fails_stops_the_run(caplog):
+    # The model must not take a database that is off for a contract without the clause.
+    def search(query):
+        raise SearchError("The database is off.")
+
+    with pytest.raises(SearchError, match="is off"):
+        _investigate([call("search_contract", query="freight"), _right()], search=search)
+    # The tool library logs a traceback for an error that it does not expect.
+    assert not [r for r in caplog.records if r.exc_info or r.levelno >= logging.WARNING]
 
 
 def test_the_agent_stops_after_eight_steps():

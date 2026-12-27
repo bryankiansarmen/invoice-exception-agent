@@ -11,6 +11,8 @@ from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
+from opentelemetry import trace
 from pydantic import Field, ValidationError
 
 from invoice_agent.base import Clause, Record
@@ -18,6 +20,7 @@ from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCa
 from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php, parse_php
+from invoice_agent.search import Search, SearchError
 from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
 from invoice_agent.tools import build_server, show
 
@@ -112,10 +115,20 @@ class _State(TypedDict):
 
 
 async def investigate(
-    invoice: Invoice, records: CaseRecords, match: Match, model: Model
+    invoice: Invoice, records: CaseRecords, match: Match, model: Model, search: Search
 ) -> Investigation:
     failure = None
-    async with Client(build_server(records)) as client:
+    search_failures = []
+
+    def checked_search(query: str) -> list[Clause]:
+        try:
+            return search(query)
+        except SearchError as error:
+            search_failures.append(error)
+            # Any other kind of error makes the server log a traceback.
+            raise ToolError(str(error)) from error
+
+    async with Client(build_server(records, checked_search)) as client:
         tools = (
             *[
                 ToolSpec(name=t.name, description=t.description or "", parameters=t.input_schema)
@@ -161,9 +174,26 @@ async def investigate(
             return {"messages": (*state["messages"], message, *results)}
 
         async def run_tool(tool_call: ToolCall) -> str:
+            # Opened here and not in the server, which runs in a task of its own.
+            with trace.get_tracer(__name__).start_as_current_span(tool_call.name) as span:
+                text = await call_tool(tool_call)
+                span.set_attributes(
+                    {
+                        "openinference.span.kind": "TOOL",
+                        "input.value": json.dumps(tool_call.arguments),
+                        "input.mime_type": "application/json",
+                        "output.value": text,
+                    }
+                )
+                return text
+
+        async def call_tool(tool_call: ToolCall) -> str:
             if tool_call.name not in names:
                 return f"There is no tool called {tool_call.name}."
             result = await client.call_tool(tool_call.name, tool_call.arguments)
+            if search_failures:
+                # The server gives the model an error text, which it could take for "not found".
+                raise search_failures[0]
             return "\n".join(block.text for block in result.content) or "Nothing found."
 
         def after_act(state: _State) -> str:
@@ -183,7 +213,7 @@ async def investigate(
                 # High enough that our own limit is always reached first.
                 {"recursion_limit": 2 * MAX_MODEL_CALLS + 2},
             )
-        except ModelError as error:
+        except (ModelError, SearchError) as error:
             failure = error
 
     if failure:

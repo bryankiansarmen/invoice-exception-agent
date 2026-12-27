@@ -1,3 +1,7 @@
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import httpx
@@ -5,6 +9,7 @@ import httpx2
 import pytest
 from google.genai import errors, types
 
+from invoice_agent import gemini
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import Message, ModelError, Reply, Request, ToolSpec
 
@@ -132,3 +137,38 @@ def test_thoughts_are_left_out_of_the_text():
     parts = (types.Part(text="hmm", thought=True), types.Part(text="done"))
     reply, _ = _generate(_response(*parts), Request(system="s", messages=(ASK,)))
     assert reply.message.text == "done"
+
+
+def test_only_the_attempt_that_succeeded_is_timed(monkeypatch):
+    attempts = []
+
+    class Busy(BaseHTTPRequestHandler):
+        """Refuses the first request, as Gemini does when it is overloaded."""
+
+        def do_POST(self):
+            attempts.append(self.path)
+            self.rfile.read(int(self.headers["Content-Length"]))
+            time.sleep(0.2)
+            body = {"candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]}}]}
+            self.send_response(503 if len(attempts) == 1 else 200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps(body).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Busy)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("GOOGLE_GEMINI_BASE_URL", f"http://127.0.0.1:{server.server_port}")
+    retry = types.HttpRetryOptions(attempts=3, initial_delay=1, max_delay=1)
+    monkeypatch.setattr(gemini, "_RETRY", retry)
+    try:
+        started = time.monotonic()
+        reply = GeminiModel("gemini-test", "key").generate(Request(system="s", messages=(ASK,)))
+        whole = time.monotonic() - started
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert len(attempts) == 2 and reply.message.text == "ok"
+    assert 0.2 <= reply.seconds < 0.9 < whole

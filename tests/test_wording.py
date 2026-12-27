@@ -2,7 +2,7 @@ import re
 
 import pytest
 
-from invoice_agent.wording import AMENDMENTS, FILLER, STANDING, TERMS
+from invoice_agent.wording import AMENDMENTS, FILLER, SCHEDULES, STANDING, TERMS
 
 
 @pytest.mark.parametrize("kind", TERMS)
@@ -21,6 +21,13 @@ def test_held_back_amendment_wordings_never_appear_in_development(change):
 def test_filler_is_varied_and_never_sets_an_amount():
     assert len(set(FILLER)) == len(FILLER) >= 60
     for text in FILLER:
+        assert not re.search(r"%|percent|PHP|exempt|payable", text, re.IGNORECASE), text
+
+
+def test_schedules_never_set_an_amount():
+    assert len(set(SCHEDULES)) == len(SCHEDULES) == 13
+    for text in SCHEDULES:
+        assert text.count("{product}") == 1
         assert not re.search(r"%|percent|PHP|exempt|payable", text, re.IGNORECASE), text
 
 

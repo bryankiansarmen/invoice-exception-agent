@@ -1,7 +1,7 @@
 """All contract prose. Held-back cases use wordings that development cases never show.
 
 Placeholders: `start` and `end` read "1 July 2026", `start_us` and `end_us` read "July 1, 2026",
-`percent` reads "5%", `percent_words` reads "5 percent".
+`percent` reads "5%", `percent_words` reads "5 percent". `product` is an item description.
 """
 
 from invoice_agent.base import Split
@@ -310,4 +310,32 @@ FILLER: tuple[str, ...] = (
     "This contract may be signed in counterparts, and electronic signatures are valid.",
     "Neither party uses the other's name or logo in advertising without written approval.",
     "This contract creates no partnership or employment between the parties.",
+)
+
+# Only in long contracts, once per product. They look relevant, but none decides an amount.
+SCHEDULES: tuple[str, ...] = (
+    "Price lists for {product} are reviewed every March. A reviewed price applies only to "
+    "orders placed after the review.",
+    "The Supplier explains in writing any planned change to the unit price of {product} before "
+    "the next order is placed.",
+    "Freight for {product} is arranged by the Supplier, who chooses the carrier and books the "
+    "vehicle.",
+    "The carrier's fuel records for deliveries of {product} are kept for one year and shown to "
+    "the Buyer on request.",
+    "{product} is packed so that it can be stacked and moved by hand. Special packaging is "
+    "agreed before the order is placed.",
+    "Deliveries of {product} on a weekend are booked with the Buyer's warehouse by the "
+    "Thursday before.",
+    "The Buyer counts {product} on arrival and records any short delivery on the delivery note.",
+    "Where part of an order of {product} is late, the Supplier gives the Buyer a date for the "
+    "remaining quantity.",
+    "Tax documents for {product} name the product as it appears on the purchase order and show "
+    "VAT on a separate line.",
+    "The Supplier keeps samples of {product} from each batch for six months, so that a "
+    "complaint can be checked.",
+    "{product} is stored under cover, away from heat and moisture, until it is handed to the "
+    "Buyer.",
+    "A replacement for {product} that is no longer made is offered only with the Buyer's "
+    "written consent.",
+    "Labels on {product} show the item code, the batch and the quantity in each package.",
 )
