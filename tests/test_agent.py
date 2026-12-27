@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 from datetime import timedelta
 
 import pytest
@@ -222,13 +223,15 @@ def test_a_reply_without_a_call_is_asked_for_one(text):
     assert result.finding is not None
 
 
-def test_a_search_that_fails_stops_the_run():
+def test_a_search_that_fails_stops_the_run(caplog):
     # The model must not take a database that is off for a contract without the clause.
     def search(query):
         raise SearchError("The database is off.")
 
     with pytest.raises(SearchError, match="is off"):
         _investigate([call("search_contract", query="freight"), _right()], search=search)
+    # The tool library logs a traceback for an error that it does not expect.
+    assert not [r for r in caplog.records if r.exc_info or r.levelno >= logging.WARNING]
 
 
 def test_the_agent_stops_after_eight_steps():

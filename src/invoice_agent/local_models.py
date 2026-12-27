@@ -3,8 +3,10 @@
 They run on this computer, and are downloaded the first time they are needed.
 """
 
+import os
 from collections.abc import Callable
 from functools import cached_property
+from pathlib import Path
 
 from invoice_agent.search import SearchError
 
@@ -13,6 +15,9 @@ _RERANKER = "Xenova/ms-marco-MiniLM-L-6-v2"
 
 
 class LocalEmbedder:
+    def load(self) -> None:
+        _ = self._model
+
     def passages(self, texts: list[str]) -> list[list[float]]:
         return [vector.tolist() for vector in self._model.passage_embed(texts)]
 
@@ -29,6 +34,9 @@ class LocalEmbedder:
 
 
 class LocalReranker:
+    def load(self) -> None:
+        _ = self._model
+
     def scores(self, query: str, texts: list[str]) -> list[float]:
         return list(self._model.rerank(query, texts))
 
@@ -39,9 +47,11 @@ class LocalReranker:
         return _load(TextCrossEncoder, _RERANKER)
 
 
-def _load[M](kind: Callable[[str], M], name: str) -> M:
+def _load[M](kind: Callable[..., M], name: str) -> M:
+    # The library would use the temporary folder, which is emptied now and then.
+    folder = os.environ.get("FASTEMBED_CACHE_PATH") or Path.home() / ".cache" / "invoice-agent"
     try:
-        return kind(name)
+        return kind(name, cache_dir=str(folder))
     except Exception as error:  # A failed download has no error type of its own.
         raise SearchError(
             f"Could not load the search model {name}: {error}\n"

@@ -170,7 +170,8 @@ invoice-agent index       # stores the contracts for searching
 invoice-agent run case-001
 ```
 
-The first `index` downloads the two search models, about 150 MB. Run `index` again after `generate`.
+The first `index` downloads the two search models, about 150 MB, to `.cache/invoice-agent` in your home
+folder. Set `FASTEMBED_CACHE_PATH` to use another folder. Run `index` again after `generate`.
 
 Google may use free-tier requests to improve its products, so send only synthetic data. Replies are
 saved in `.replies/`, and running the same case again uses them instead of sending new requests. The

@@ -8,6 +8,7 @@ from fakes import FakeEmbedder, FakeModel, FakeReranker, call, printed, says
 from invoice_agent import cli
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError
+from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 
 
@@ -160,6 +161,24 @@ def test_run_searches_the_index(run, dataset, local_models, database_url, capsys
     assert code == 0
     best, *_ = fake.requests[-1].messages[-1].text.splitlines()
     assert json.loads(best) == clause.model_dump()
+
+
+@pytest.mark.parametrize("missing", [FakeEmbedder, FakeReranker])
+def test_a_missing_search_model_is_noticed_before_any_request(
+    run, dataset, local_models, database_url, missing, monkeypatch, capsys
+):
+    database = ("--database", database_url)
+    index = ["index", "--data", str(dataset), *database]
+    assert main(index) == 0
+
+    def load(self):
+        raise SearchError("Could not load the model.")
+
+    monkeypatch.setattr(missing, "load", load)
+    code, fake = run(_case(dataset, "dev", "no_clause").case_id, search=database)
+    assert code == 2 and fake.requests == []
+    assert capsys.readouterr().err == "Could not load the model.\n"
+    assert main(index) == 2
 
 
 def test_search_score_saves_the_table(dataset, local_models, database_url, tmp_path, capsys):

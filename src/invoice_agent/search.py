@@ -67,12 +67,17 @@ class SearchError(Exception):
 class Embedder(Protocol):
     """Turns text into 384 numbers. Texts that mean similar things get similar numbers."""
 
+    def load(self) -> None:
+        """Get the model ready, or raise a SearchError."""
+
     def passages(self, texts: list[str]) -> list[list[float]]: ...
 
     def query(self, text: str) -> list[float]: ...
 
 
 class Reranker(Protocol):
+    def load(self) -> None: ...
+
     def scores(self, query: str, texts: list[str]) -> list[float]: ...
 
 
@@ -88,6 +93,7 @@ class ClauseIndex:
         # Connects first, so that a database that is off is reported before the slow part.
         with self._connect():
             pass
+        self._load_models()
         texts = list(dict.fromkeys(clause.text for _, clause in clauses))
         vectors = dict(zip(texts, map(Vector, self._embedder.passages(texts)), strict=True))
         with self._connect() as connection:
@@ -103,7 +109,13 @@ class ClauseIndex:
             stored = dict(connection.execute(_STORED, (case_id,)).fetchall())
         if stored != {clause.clause_id: clause.text for clause in contract.clauses}:
             raise _no_index()
+        self._load_models()
         return lambda query: self.search(case_id, query)
+
+    def _load_models(self) -> None:
+        """Load both now, so that a missing one is noticed before the agent starts."""
+        self._embedder.load()
+        self._reranker.load()
 
     def search(
         self, case_id: str, query: str, mode: Mode = "reordered", limit: int = 5

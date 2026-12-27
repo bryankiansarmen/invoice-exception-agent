@@ -32,6 +32,10 @@ class FakeEmbedder:
     def __init__(self, directions: dict[str, int] | None = None):
         self._directions = directions or {}
         self.embedded: list[str] = []
+        self.loaded = False
+
+    def load(self) -> None:
+        self.loaded = True
 
     def passages(self, texts: list[str]) -> list[list[float]]:
         self.embedded += texts
@@ -47,6 +51,10 @@ class FakeReranker:
     def __init__(self, scores: dict[str, float] | None = None):
         self._scores = scores or {}
         self.asked: list[list[str]] = []
+        self.loaded = False
+
+    def load(self) -> None:
+        self.loaded = True
 
     def scores(self, query: str, texts: list[str]) -> list[float]:
         self.asked.append(texts)

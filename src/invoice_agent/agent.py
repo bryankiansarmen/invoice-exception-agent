@@ -11,6 +11,7 @@ from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
+from mcp.server.mcpserver.exceptions import ToolError
 from opentelemetry import trace
 from pydantic import Field, ValidationError
 
@@ -124,7 +125,8 @@ async def investigate(
             return search(query)
         except SearchError as error:
             search_failures.append(error)
-            raise
+            # Any other kind of error makes the server log a traceback.
+            raise ToolError(str(error)) from error
 
     async with Client(build_server(records, checked_search)) as client:
         tools = (
