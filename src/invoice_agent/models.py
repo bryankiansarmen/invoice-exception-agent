@@ -96,3 +96,9 @@ class Answer(Record):
     needs_contract: bool
     clause_id: str | None
     terms: tuple[Term, ...]
+
+
+class Prediction(Record):
+    case_id: str
+    exception_type: ExceptionType
+    payable: int
