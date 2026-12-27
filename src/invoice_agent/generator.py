@@ -3,8 +3,8 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from random import Random
-from typing import Literal
 
+from invoice_agent.base import Clause, Split
 from invoice_agent.models import (
     Answer,
     Case,
@@ -26,10 +26,10 @@ from invoice_agent.terms import (
     ShortDelivery,
     TaxExempt,
     Term,
-    boilerplate,
     is_active,
     to_clause,
 )
+from invoice_agent.wording import STANDING
 
 CASE_MIX = (
     (ExceptionType.CLEAN, "unused_increase", 15),
@@ -91,7 +91,7 @@ PRODUCTS = (
 class _Spec:
     exception_type: ExceptionType
     variant: str
-    split: Literal["dev", "held_back"]
+    split: Split
     at_limit: bool
 
 
@@ -219,8 +219,8 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     # Sorted by number, so the position does not show which term decides the case.
     terms.sort(key=lambda t: t.clause_id)
     clauses = [
-        *(c.model_copy(update={"clause_id": clause_ids.pop()}) for c in boilerplate(1)),
-        *(to_clause(term) for term in terms),
+        *(Clause(clause_id=clause_ids.pop(), text=text) for text in STANDING),
+        *(to_clause(term, spec.split) for term in terms),
     ]
     case = Case(
         case_id=case_id,

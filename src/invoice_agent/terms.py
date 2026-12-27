@@ -8,8 +8,9 @@ from typing import Annotated, Literal
 
 from pydantic import Field
 
-from invoice_agent.base import Clause, Record
+from invoice_agent.base import Clause, Record, Split
 from invoice_agent.money import format_php
+from invoice_agent.wording import TERMS
 
 
 class _DatedTerm(Record):
@@ -44,77 +45,39 @@ Term = Annotated[
     PriceIncrease | PermittedCharge | ShortDelivery | TaxExempt, Field(discriminator="kind")
 ]
 
-_WORDINGS: dict[str, tuple[str, ...]] = {
-    "price_increase": (
-        "The Supplier may charge up to {percent} above the unit price stated in the purchase "
-        "order. This applies when the invoice date falls from {start} to {end}, both days "
-        "included. Any part of a unit price above that limit is not owed.",
-        "From {start} through {end}, unit prices may exceed the purchase order price by no more "
-        "than {percent}. The invoice date decides whether this clause applies. The Buyer owes "
-        "nothing for an increase beyond this limit.",
-    ),
-    "permitted_charge": (
-        "The Supplier may add a charge described as {description}, up to {cap} per invoice before "
-        "VAT. This applies when the invoice date falls from {start} to {end}, both days included. "
-        "Any amount above the cap is not owed.",
-        "From {start} through {end}, one {description} charge may be billed on each invoice. The "
-        "Buyer pays no more than {cap} of it, before VAT. The invoice date decides whether this "
-        "clause applies.",
-    ),
-    "short_delivery": (
-        "If the quantity received is short by no more than {percent} of the quantity ordered on "
-        "that order line, the Buyer pays for the full quantity ordered. Otherwise the Buyer pays "
-        "only for the quantity received. This applies when the invoice date falls from {start} "
-        "to {end}, both days included.",
-        "From {start} through {end}, a shortfall of at most {percent} of the ordered quantity of "
-        "an item counts as full delivery, and the ordered quantity is billed. A larger shortfall "
-        "is billed at the quantity received. The invoice date decides whether this clause applies.",
-    ),
-    "tax_exempt": (
-        "Supplies under this contract are exempt from VAT when the invoice date falls from "
-        "{start} to {end}, both days included. The Buyer does not owe VAT billed on such an "
-        "invoice.",
-        "From {start} through {end}, no VAT is due on the Supplier's invoices, and any VAT billed "
-        "is to be left out of the payment. The invoice date decides whether this clause applies.",
-    ),
-}
-
 
 def is_active(term: Term, on: date) -> bool:
     return term.start <= on <= term.end
 
 
-def to_clause(term: Term) -> Clause:
-    values = {"start": _format_day(term.start), "end": _format_day(term.end)}
+def to_clause(term: Term, split: Split) -> Clause:
+    values = _dates("start", term.start) | _dates("end", term.end)
     match term:
         case PriceIncrease() | ShortDelivery():
-            values["percent"] = _format_percent(term.max_bp)
+            values |= _percents(term.max_bp)
         case PermittedCharge():
-            values["description"] = term.description
-            values["cap"] = format_php(term.cap)
-    wordings = _WORDINGS[term.kind]
+            values |= {"description": term.description, "cap": format_php(term.cap)}
+    return Clause(
+        clause_id=term.clause_id,
+        text=_pick(TERMS[term.kind][split], term.clause_id).format(**values),
+    )
+
+
+def _pick(wordings: tuple[str, ...], clause_id: str) -> str:
     # hash() differs between runs, so the choice uses the characters of the ID instead.
-    wording = wordings[sum(map(ord, term.clause_id)) % len(wordings)]
-    return Clause(clause_id=term.clause_id, text=wording.format(**values))
+    return wordings[sum(map(ord, clause_id)) % len(wordings)]
 
 
-def boilerplate(first_number: int) -> tuple[Clause, ...]:
-    texts = (
-        "The Buyer pays each approved invoice within 30 days of receiving it.",
-        "Each party keeps the other party's business information confidential during this "
-        "contract and for two years after it ends.",
-        "This contract is governed by the laws of the Republic of the Philippines.",
-    )
-    return tuple(
-        Clause(clause_id=f"{number}.1", text=text)
-        for number, text in enumerate(texts, start=first_number)
-    )
+def _dates(name: str, day: date) -> dict[str, str]:
+    # %-d fails on Windows
+    return {name: f"{day.day} {day:%B %Y}", f"{name}_us": f"{day:%B} {day.day}, {day.year}"}
 
 
-def _format_day(day: date) -> str:
-    return f"{day.day} {day:%B %Y}"  # %-d fails on Windows
+def _percents(bp: int) -> dict[str, str]:
+    number = _format_percent(bp)
+    return {"percent": f"{number}%", "percent_words": f"{number} percent"}
 
 
 def _format_percent(bp: int) -> str:
     whole, hundredths = divmod(bp, 100)
-    return f"{whole}.{hundredths:02d}".rstrip("0").rstrip(".") + "%"
+    return f"{whole}.{hundredths:02d}".rstrip("0").rstrip(".")

@@ -2,9 +2,8 @@
 
 from datetime import date
 from enum import StrEnum
-from typing import Literal
 
-from invoice_agent.base import Clause, Record
+from invoice_agent.base import Clause, Record, Split
 from invoice_agent.terms import Term
 
 
@@ -89,7 +88,7 @@ class Case(Record):
 
 class Answer(Record):
     case_id: str
-    split: Literal["dev", "held_back"]
+    split: Split
     variant: str
     exception_type: ExceptionType
     payable: int

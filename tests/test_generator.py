@@ -6,6 +6,7 @@ from oracle import solve
 from invoice_agent.generator import generate
 from invoice_agent.models import ExceptionType
 from invoice_agent.terms import to_clause
+from invoice_agent.wording import STANDING
 
 CASES = generate(seed=7)
 
@@ -47,9 +48,9 @@ def test_clause_is_named_exactly_when_the_contract_matters():
 def test_contract_states_every_term_once_and_clause_ids_are_unique():
     for case, answer in CASES:
         ids = [c.clause_id for c in case.contract.clauses]
-        assert len(ids) == len(set(ids)) == 3 + len(answer.terms)
+        assert len(ids) == len(set(ids)) == len(STANDING) + len(answer.terms)
         for term in answer.terms:
-            assert to_clause(term) in case.contract.clauses
+            assert to_clause(term, answer.split) in case.contract.clauses
 
 
 def test_within_variants_are_payable_as_billed():

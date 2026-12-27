@@ -1,3 +1,4 @@
+import re
 from datetime import date
 
 import pytest
@@ -7,7 +8,6 @@ from invoice_agent.terms import (
     PriceIncrease,
     ShortDelivery,
     TaxExempt,
-    boilerplate,
     is_active,
     to_clause,
 )
@@ -29,44 +29,36 @@ def test_term_applies_on_first_and_last_day(day, active):
     assert is_active(INCREASE, day) is active
 
 
-def test_clause_states_every_value_in_the_term():
-    clause = to_clause(INCREASE)
-    assert clause.clause_id == "4.2"
-    for expected in ("10%", "1 July 2026", "31 December 2026", "invoice date"):
-        assert expected in clause.text
+DATE_FORMS = (r"(1 July|July 1,) 2026", r"(31 December|December 31,) 2026")
 
 
-def test_charge_clause_states_cap_before_tax():
-    term = PermittedCharge(
-        clause_id="5.1", description="Freight", cap=250_000, start=START, end=END
-    )
-    text = to_clause(term).text
-    assert "PHP 2,500.00" in text and "Freight" in text and "before VAT" in text
+def test_clause_keeps_the_number_of_its_term():
+    assert to_clause(INCREASE, "dev").clause_id == "4.2"
 
 
+@pytest.mark.parametrize("split, wordings", [("dev", 6), ("held_back", 3)])
 @pytest.mark.parametrize(
     "kind, fields, stated",
     [
-        (PriceIncrease, {"max_bp": 850}, ["8.5%"]),
+        (PriceIncrease, {"max_bp": 850}, [r"\b8\.5(%| percent)"]),
         (
             PermittedCharge,
             {"description": "Freight", "cap": 250_000},
-            ["Freight", "PHP 2,500.00", "before VAT"],
+            ["Freight", r"PHP 2,500\.00", "before VAT"],
         ),
-        (ShortDelivery, {"max_bp": 500}, ["5%"]),
+        (ShortDelivery, {"max_bp": 500}, [r"\b5(%| percent)"]),
         (TaxExempt, {}, ["VAT"]),
     ],
 )
-def test_every_wording_states_the_values_and_the_invoice_date_rule(kind, fields, stated):
+def test_every_wording_states_the_values_and_the_invoice_date_rule(
+    kind, fields, stated, split, wordings
+):
     texts = set()
-    for number in range(1, 10):
+    for number in range(1, 61):
         term = kind(clause_id=f"4.{number}", start=START, end=END, **fields)
-        text = to_clause(term).text
-        for expected in [*stated, "1 July 2026", "31 December 2026", "invoice date"]:
-            assert expected in text
+        text = to_clause(term, split).text
+        for expected in [*stated, *DATE_FORMS, "invoice date"]:
+            assert re.search(expected, text), text
+        assert "{" not in text
         texts.add(text)
-    assert len(texts) >= 2
-
-
-def test_boilerplate_is_three_separately_numbered_clauses():
-    assert [c.clause_id for c in boilerplate(6)] == ["6.1", "7.1", "8.1"]
+    assert len(texts) == wordings
