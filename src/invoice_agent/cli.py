@@ -72,16 +72,23 @@ def _parser() -> argparse.ArgumentParser:
     search_score.add_argument("--out", type=Path, default=Path("results"))
     search_score.set_defaults(run=_search_score)
 
-    run = commands.add_parser("run", help="check one invoice with the agent")
+    run = commands.add_parser("run", help="check one invoice with the agent or one prompt")
     run.add_argument("case_id", metavar="CASE_ID", help="a development case, such as case-001")
     run.add_argument("--data", type=Path, default=Path("data"))
     run.add_argument("--model", default="gemini-3.5-flash-lite")
     run.add_argument("--replies", type=Path, default=Path(".replies"), help="saved model replies")
     run.add_argument(
+        "--method",
+        choices=("agent", "prompt"),
+        default="agent",
+        help="an agent that searches the contract, or one prompt with the whole contract",
+    )
+    run.add_argument(
         "--search",
         choices=("hybrid", "words"),
         default="hybrid",
-        help="how to search contracts: by keyword and meaning, or by shared words only",
+        help="how the agent searches contracts: by keyword and meaning, or by shared words only "
+        "(no effect with --method prompt)",
     )
     _add_database(run)
     run.set_defaults(run=_run)
@@ -155,7 +162,9 @@ def _run(args: argparse.Namespace) -> None:
     if not key:
         raise CommandError("Set GEMINI_API_KEY to a Gemini API key first. The README explains how.")
     # Checked before the first request, so that none is wasted if the search cannot be used.
-    if args.search == "words":
+    if args.method == "prompt":
+        search = None
+    elif args.search == "words":
         search = partial(search_clauses, records.contract.clauses)
     else:
         search = _clause_index(args).for_case(args.case_id, records.contract)

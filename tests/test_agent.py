@@ -338,3 +338,38 @@ def test_part_of_the_name_of_a_charge_is_sent_back():
     (message,) = _last_messages(fake)
     assert name in message.text
     assert result.finding.settlement.payable == ANSWER.payable
+
+
+def _read_whole(replies, case=CASE):
+    """Like `_investigate`, but the contract is in the prompt and there is no search."""
+    fake = FakeModel(replies)
+    match = match_invoice(case.invoice, case.records)
+    return asyncio.run(investigate(case.invoice, case.records, match, fake, None)), fake
+
+
+def test_without_a_search_the_whole_contract_is_in_the_prompt():
+    _, fake = _read_whole([_right()])
+    (request,) = fake.requests
+    lines = request.messages[0].text.splitlines()
+    assert all(f"{clause.clause_id} {clause.text}" in lines for clause in CASE.contract.clauses)
+    assert [t.name for t in request.tools] == ["submit_finding"]
+
+
+def test_without_a_search_the_right_submission_settles_every_development_case():
+    for case, answer in CASES:
+        if answer.clause_id:
+            result, _ = _read_whole([_right(answer, case)], case)
+            assert result.problem is None, (case.case_id, result.problem)
+            assert result.finding.settlement.payable == answer.payable
+
+
+def test_without_a_search_a_mistake_can_be_corrected():
+    result, _ = _read_whole([_right(amendments=[]), _right()])
+    assert result.finding.settlement.payable == ANSWER.payable
+    assert len(result.replies) == 2
+
+
+def test_without_a_search_other_tools_do_not_exist():
+    _, fake = _read_whole([call("search_contract", query="freight"), _right()])
+    (message,) = _last_messages(fake)
+    assert message.text == "There is no tool called search_contract."

@@ -138,6 +138,15 @@ def test_run_with_the_database_off_uses_no_requests(
     assert "docker compose up -d" in capsys.readouterr().err
 
 
+def test_run_with_one_prompt_needs_no_database(run, dataset, local_models, capsys):
+    case = _case(dataset, "dev", "no_clause")
+    submit = call("submit_finding", clause_id=None, reason="None fits.")
+    options = ("--method", "prompt", "--database", OFF)
+    code, fake = run(case.case_id, says(printed(case.invoice)), submit, search=options)
+    assert code == 0 and "Proposed total: PHP" in capsys.readouterr().out
+    assert case.contract.clauses[0].text in fake.requests[-1].messages[0].text
+
+
 def test_index_with_the_database_off_is_explained(dataset, local_models, capsys):
     assert main(["index", "--data", str(dataset), "--database", OFF]) == 2
     assert "docker compose up -d" in capsys.readouterr().err
