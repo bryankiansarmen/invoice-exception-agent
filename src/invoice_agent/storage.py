@@ -38,12 +38,14 @@ def write_dataset(root: Path, seed: int) -> None:
             if (root / name).exists():
                 shutil.rmtree(root / name)
         (root / _ANSWERS).mkdir()
-        for case, answer, pdf in dataset:
+        # Answers come first, so scoring a half-written dataset reports the missing cases.
+        for _, answer, _ in dataset:
+            _write_record(root / _ANSWERS / f"{answer.case_id}.json", answer)
+        for case, _, pdf in dataset:
             folder = root / _CASES / case.case_id
             folder.mkdir(parents=True)
             _write_record(folder / "case.json", case)
             (folder / "invoice.pdf").write_bytes(pdf)
-            _write_record(root / _ANSWERS / f"{answer.case_id}.json", answer)
     except OSError as error:
         raise DatasetError(
             f"Could not write the dataset to {root}: {error}. "
