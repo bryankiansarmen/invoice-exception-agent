@@ -4,13 +4,16 @@ import argparse
 import json
 import os
 import sys
+from functools import partial
 from pathlib import Path
 
 from invoice_agent.baseline import predict
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, SavedReplies
+from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.run import run_case, to_text
 from invoice_agent.scoring import score, to_markdown
+from invoice_agent.search import ClauseIndex, SearchError
 from invoice_agent.storage import (
     DatasetError,
     load_answers,
@@ -20,6 +23,10 @@ from invoice_agent.storage import (
     load_split,
     write_dataset,
 )
+from invoice_agent.tools import search_clauses
+
+# The database in compose.yaml.
+_DATABASE = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
 
 
 class CommandError(Exception):
@@ -30,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         args.run(args)
-    except (DatasetError, ModelError, CommandError) as error:
+    except (DatasetError, ModelError, SearchError, CommandError) as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -50,13 +57,34 @@ def _parser() -> argparse.ArgumentParser:
     baseline.add_argument("--out", type=Path, default=Path("results"))
     baseline.set_defaults(run=_baseline)
 
+    index = commands.add_parser("index", help="store the contract clauses for searching")
+    index.add_argument("--data", type=Path, default=Path("data"))
+    _add_database(index)
+    index.set_defaults(run=_index)
+
     run = commands.add_parser("run", help="check one invoice with the agent")
     run.add_argument("case_id", metavar="CASE_ID", help="a development case, such as case-001")
     run.add_argument("--data", type=Path, default=Path("data"))
     run.add_argument("--model", default="gemini-3.5-flash-lite")
     run.add_argument("--replies", type=Path, default=Path(".replies"), help="saved model replies")
+    run.add_argument(
+        "--search",
+        choices=("hybrid", "words"),
+        default="hybrid",
+        help="how to search contracts: by keyword and meaning, or by shared words only",
+    )
+    _add_database(run)
     run.set_defaults(run=_run)
     return parser
+
+
+def _add_database(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--database",
+        metavar="URL",
+        default=os.environ.get("DATABASE_URL") or _DATABASE,
+        help="PostgreSQL with pgvector (default: DATABASE_URL, or the one in compose.yaml)",
+    )
 
 
 def _generate(args: argparse.Namespace) -> None:
@@ -84,6 +112,16 @@ def _baseline(args: argparse.Namespace) -> None:
     print(table)
 
 
+def _clause_index(args: argparse.Namespace) -> ClauseIndex:
+    return ClauseIndex(args.database, LocalEmbedder(), LocalReranker())
+
+
+def _index(args: argparse.Namespace) -> None:
+    contracts = {case.case_id: case.contract for case in load_cases(args.data)}
+    count = _clause_index(args).build(contracts)
+    print(f"Stored {count:,} clauses from {len(contracts)} contracts")
+
+
 def _run(args: argparse.Namespace) -> None:
     if load_split(args.data, args.case_id) != "dev":
         raise CommandError(
@@ -93,8 +131,13 @@ def _run(args: argparse.Namespace) -> None:
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not key:
         raise CommandError("Set GEMINI_API_KEY to a Gemini API key first. The README explains how.")
+    # Checked before the first request, so that none is wasted if the search cannot be used.
+    if args.search == "words":
+        search = partial(search_clauses, records.contract.clauses)
+    else:
+        search = _clause_index(args).for_case(args.case_id, records.contract)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
-    result = run_case(args.case_id, records, pdf, model)
+    result = run_case(args.case_id, records, pdf, model, search)
     # A result can quote the model, and a Windows console cannot show every character.
     sys.stdout.reconfigure(errors="replace")
     print(to_text(result))

@@ -3,6 +3,7 @@ import json
 import logging
 
 import pytest
+from fakes import word_search
 from mcp import Client
 
 from invoice_agent.base import Clause
@@ -13,9 +14,9 @@ CASES = generate(7)
 CASE, ANSWER = next((c, a) for c, a in CASES if a.amended_by)
 
 
-def _ask(records, *calls):
+def _ask(records, *calls, search=None):
     async def ask():
-        async with Client(build_server(records)) as client:
+        async with Client(build_server(records, search or word_search(records))) as client:
             return [await client.call_tool(name, arguments) for name, arguments in calls]
 
     return asyncio.run(ask())
@@ -27,7 +28,7 @@ def _text(result):
 
 def test_four_read_only_tools_are_offered():
     async def list_tools():
-        async with Client(build_server(CASE.records)) as client:
+        async with Client(build_server(CASE.records, word_search(CASE.records))) as client:
             return (await client.list_tools()).tools
 
     tools = asyncio.run(list_tools())
@@ -67,6 +68,18 @@ def test_searching_for_a_clause_number_finds_its_amendment():
     (result,) = _ask(CASE.records, ("search_contract", {"query": ANSWER.clause_id}))
     assert f'"{ANSWER.amended_by}"' in _text(result)
     assert f'"{ANSWER.clause_id}"' in _text(result)
+
+
+def test_the_contract_is_searched_with_the_given_search():
+    clause = CASE.contract.clauses[3]
+    asked = []
+
+    def search(query):
+        asked.append(query)
+        return [clause]
+
+    (result,) = _ask(CASE.records, ("search_contract", {"query": "prices"}), search=search)
+    assert asked == ["prices"] and json.loads(_text(result)) == clause.model_dump()
 
 
 def _clauses(*texts):
@@ -114,5 +127,5 @@ def test_no_tool_reveals_the_answer():
 def test_building_a_server_leaves_logging_alone(monkeypatch):
     # Otherwise every request to the model is logged over the result of the run command.
     monkeypatch.setattr(logging.root, "handlers", [])
-    build_server(CASE.records)
+    build_server(CASE.records, word_search(CASE.records))
     assert logging.root.handlers == []

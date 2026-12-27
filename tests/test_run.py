@@ -1,5 +1,5 @@
 import pytest
-from fakes import FakeModel, call, printed, says
+from fakes import FakeModel, call, printed, says, word_search
 
 from invoice_agent.generator import generate
 from invoice_agent.llm import ModelError
@@ -19,7 +19,7 @@ def _find(variant):
 def _run(case, *replies):
     fake = FakeModel(replies)
     pdf = render_invoice(case.invoice, case.layout)
-    return run_case(case.case_id, case.records, pdf, fake), fake
+    return run_case(case.case_id, case.records, pdf, fake, word_search(case.records)), fake
 
 
 def test_a_clean_case_never_reaches_the_agent():
@@ -49,7 +49,7 @@ def test_an_unreadable_invoice_needs_a_person():
 
 def test_a_file_that_is_not_a_pdf_uses_no_calls():
     case, _ = _find("plain")
-    result = run_case(case.case_id, case.records, b"text", FakeModel([]))
+    result = run_case(case.case_id, case.records, b"text", FakeModel([]), word_search(case.records))
     assert result.status == "needs_person" and result.model_calls == 0
 
 

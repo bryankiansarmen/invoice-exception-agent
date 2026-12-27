@@ -11,6 +11,7 @@ from invoice_agent.llm import Model, Reply
 from invoice_agent.matching import Settlement, match_invoice, settle
 from invoice_agent.models import CaseRecords, ExceptionType
 from invoice_agent.money import format_php
+from invoice_agent.search import Search
 
 
 class Result(Record):
@@ -27,7 +28,9 @@ class Result(Record):
     output_tokens: int
 
 
-def run_case(case_id: str, records: CaseRecords, pdf: bytes, model: Model) -> Result:
+def run_case(
+    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search
+) -> Result:
     try:
         invoice, reply = extract_invoice(pdf, records, model)
     except ExtractionError as error:
@@ -49,7 +52,7 @@ def run_case(case_id: str, records: CaseRecords, pdf: bytes, model: Model) -> Re
         reason = "No single order on file matches this invoice."
         return Result(**known, status="needs_person", reason=reason, **_usage((reply,)))
 
-    investigation = asyncio.run(investigate(invoice, records, match, model))
+    investigation = asyncio.run(investigate(invoice, records, match, model, search))
     usage = _usage((reply, *investigation.replies))
     finding = investigation.finding
     if finding is None:

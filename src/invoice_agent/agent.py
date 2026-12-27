@@ -18,6 +18,7 @@ from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCa
 from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php, parse_php
+from invoice_agent.search import Search, SearchError
 from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
 from invoice_agent.tools import build_server, show
 
@@ -112,10 +113,19 @@ class _State(TypedDict):
 
 
 async def investigate(
-    invoice: Invoice, records: CaseRecords, match: Match, model: Model
+    invoice: Invoice, records: CaseRecords, match: Match, model: Model, search: Search
 ) -> Investigation:
     failure = None
-    async with Client(build_server(records)) as client:
+    search_failures = []
+
+    def checked_search(query: str) -> list[Clause]:
+        try:
+            return search(query)
+        except SearchError as error:
+            search_failures.append(error)
+            raise
+
+    async with Client(build_server(records, checked_search)) as client:
         tools = (
             *[
                 ToolSpec(name=t.name, description=t.description or "", parameters=t.input_schema)
@@ -164,6 +174,9 @@ async def investigate(
             if tool_call.name not in names:
                 return f"There is no tool called {tool_call.name}."
             result = await client.call_tool(tool_call.name, tool_call.arguments)
+            if search_failures:
+                # The server gives the model an error text, which it could take for "not found".
+                raise search_failures[0]
             return "\n".join(block.text for block in result.content) or "Nothing found."
 
         def after_act(state: _State) -> str:
@@ -183,7 +196,7 @@ async def investigate(
                 # High enough that our own limit is always reached first.
                 {"recursion_limit": 2 * MAX_MODEL_CALLS + 2},
             )
-        except ModelError as error:
+        except (ModelError, SearchError) as error:
             failure = error
 
     if failure:
