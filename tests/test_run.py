@@ -1,0 +1,130 @@
+import pytest
+from fakes import FakeModel, call, printed, says
+
+from invoice_agent.generator import generate
+from invoice_agent.llm import ModelError
+from invoice_agent.matching import Difference, Settlement
+from invoice_agent.models import ExceptionType
+from invoice_agent.pdf import render_invoice
+from invoice_agent.run import Result, run_case, to_text
+
+CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
+NO_CLAUSE = call("submit_finding", clause_id=None, reason="None fits.")
+
+
+def _find(variant):
+    return next((c, a) for c, a in CASES if a.variant == variant)
+
+
+def _run(case, *replies):
+    fake = FakeModel(replies)
+    pdf = render_invoice(case.invoice, case.layout)
+    return run_case(case.case_id, case.records, pdf, fake), fake
+
+
+def test_a_clean_case_never_reaches_the_agent():
+    case, answer = _find("plain")
+    result, fake = _run(case, says(printed(case.invoice)))
+    assert result.status == "clean" and result.exception_type is ExceptionType.CLEAN
+    assert result.settlement.payable == answer.payable
+    assert result.model_calls == len(fake.requests) == 1
+
+
+def test_a_mismatch_is_investigated():
+    case, answer = _find("no_clause")
+    result, _ = _run(case, says(printed(case.invoice)), NO_CLAUSE)
+    assert result.status == "proposed" and result.exception_type is answer.exception_type
+    assert result.settlement.payable == answer.payable
+    assert result.reason == "None fits."
+    assert (result.model_calls, result.input_tokens, result.output_tokens) == (2, 200, 20)
+
+
+def test_an_unreadable_invoice_needs_a_person():
+    case, _ = _find("plain")
+    result, _ = _run(case, says(printed(case.invoice, total="PHP 1.00")))
+    assert result.status == "needs_person" and "amounts" in result.reason
+    assert (result.settlement, result.exception_type) == (None, None)
+    assert (result.model_calls, result.input_tokens) == (1, 100)
+
+
+def test_a_file_that_is_not_a_pdf_uses_no_calls():
+    case, _ = _find("plain")
+    result = run_case(case.case_id, case.records, b"text", FakeModel([]))
+    assert result.status == "needs_person" and result.model_calls == 0
+
+
+def test_an_invoice_without_an_order_needs_a_person():
+    case, _ = _find("plain")
+    case = case.model_copy(update={"orders": ()})
+    result, _ = _run(case, says(printed(case.invoice)))
+    assert result.status == "needs_person" and result.settlement is None
+    assert "order" in result.reason and result.model_calls == 1
+
+
+def test_a_finding_without_evidence_needs_a_person():
+    case, _ = _find("no_clause")
+    bad = call(
+        "submit_finding",
+        clause_id="99.9",
+        kind="tax_exempt",
+        start="2026-01-01",
+        end="2026-12-31",
+        reason="x",
+    )
+    result, _ = _run(case, says(printed(case.invoice)), bad)
+    assert result.status == "needs_person" and result.settlement is None
+    assert "99.9" in result.reason and result.model_calls == 2
+
+
+def test_a_model_failure_is_not_a_result():
+    case, _ = _find("no_clause")
+    with pytest.raises(ModelError):
+        _run(case, says(printed(case.invoice)), ModelError("No quota."))
+
+
+def _result(**changes):
+    values = {
+        "case_id": "case-001",
+        "status": "proposed",
+        "exception_type": ExceptionType.UNIT_PRICE,
+        "settlement": Settlement(
+            payable=12_320_000,
+            differences=(
+                Difference(
+                    label="unit_price BLT-010", billed="PHP 1,150.00", allowed="PHP 1,100.00"
+                ),
+            ),
+        ),
+        "clause_id": "14.2",
+        "amended_by": "A2.1",
+        "reason": "",
+        "model_calls": 5,
+        "input_tokens": 6120,
+        "output_tokens": 410,
+    }
+    return Result(**values | changes)
+
+
+CALLS = "Model calls: 5 (6,120 tokens in, 410 out)"
+
+
+def test_a_proposal_as_text():
+    assert to_text(_result()) == (
+        "unit_price BLT-010   billed PHP 1,150.00   allowed PHP 1,100.00\n"
+        "Clause 14.2, as changed by Amendment 2\n"
+        "Proposed total: PHP 123,200.00\n"
+        f"{CALLS}"
+    )
+
+
+def test_the_clause_line_without_an_amendment_or_a_clause():
+    assert "\nClause 14.2\n" in to_text(_result(amended_by=None))
+    without = to_text(_result(clause_id=None, amended_by=None))
+    assert "\nNo contract clause applies\n" in without
+
+
+def test_other_results_as_text():
+    clean = _result(status="clean", settlement=Settlement(payable=115_000, differences=()))
+    assert to_text(clean) == f"Clean match. Total: PHP 1,150.00\n{CALLS}"
+    person = _result(status="needs_person", settlement=None, reason="No order fits.")
+    assert to_text(person) == f"Needs a person: No order fits.\n{CALLS}"

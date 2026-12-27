@@ -14,7 +14,7 @@ from mcp import Client
 from pydantic import Field, ValidationError
 
 from invoice_agent.base import Clause, Record
-from invoice_agent.llm import Message, Model, Reply, Request, ToolCall, ToolSpec
+from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCall, ToolSpec
 from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php, parse_php
@@ -98,6 +98,7 @@ class _State(TypedDict):
 async def investigate(
     invoice: Invoice, records: CaseRecords, match: Match, model: Model
 ) -> Investigation:
+    failure = None
     async with Client(build_server(records)) as client:
         tools = (
             *[
@@ -160,12 +161,18 @@ async def investigate(
         graph.add_edge("ask", "act")
         graph.add_conditional_edges("act", after_act, ["ask", END])
         first = Message(role="user", text=_describe(invoice, match))
-        state = await graph.compile().ainvoke(
-            _State(messages=(first,), replies=(), finding=None, problem=None),
-            # High enough that our own limit is always reached first.
-            {"recursion_limit": 2 * MAX_MODEL_CALLS + 2},
-        )
+        try:
+            state = await graph.compile().ainvoke(
+                _State(messages=(first,), replies=(), finding=None, problem=None),
+                # High enough that our own limit is always reached first.
+                {"recursion_limit": 2 * MAX_MODEL_CALLS + 2},
+            )
+        except ModelError as error:
+            failure = error
 
+    if failure:
+        # Raised out here because the client would wrap it in an ExceptionGroup.
+        raise failure
     problem = state["problem"]
     if state["finding"] is None and problem is None:
         problem = f"The agent did not reach a usable finding in {MAX_MODEL_CALLS} steps."

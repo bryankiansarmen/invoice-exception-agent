@@ -6,9 +6,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from invoice_agent.base import Record
+from invoice_agent.base import Record, Split
 from invoice_agent.generator import generate
-from invoice_agent.models import Answer, Case
+from invoice_agent.models import Answer, Case, CaseRecords
 from invoice_agent.pdf import render_invoice
 
 _MANIFEST = "manifest.json"
@@ -62,6 +62,24 @@ def load_answers(root: Path) -> list[Answer]:
     return _load(Answer, (root / _ANSWERS).glob("*.json"), root)
 
 
+def load_case_files(root: Path, case_id: str) -> tuple[CaseRecords, bytes]:
+    """The buyer's records and the invoice PDF. The copy of the invoice as data is left out."""
+    folder = _case_folder(root, case_id)
+    (case,) = _load(Case, [folder / "case.json"], root)
+    path = folder / "invoice.pdf"
+    try:
+        return case.records, path.read_bytes()
+    except OSError as error:
+        raise _unreadable(path) from error
+
+
+def load_split(root: Path, case_id: str) -> Split:
+    """The only part of an answer that may be read before a case is run."""
+    name = _case_folder(root, case_id).name
+    (answer,) = _load(Answer, [root / _ANSWERS / f"{name}.json"], root)
+    return answer.split
+
+
 def load_seed(root: Path) -> int:
     (manifest,) = _load(_Manifest, [root / _MANIFEST], root)
     return manifest.seed
@@ -83,6 +101,17 @@ def _check_replaceable(root: Path) -> None:
         ) from error
 
 
+def _case_folder(root: Path, case_id: str) -> Path:
+    """Looked up among the folders that exist, so an ID can never lead outside the dataset."""
+    try:
+        folders = {path.name: path for path in (root / _CASES).iterdir()}
+    except OSError as error:
+        raise _no_dataset(root) from error
+    if case_id not in folders:
+        raise DatasetError(f"No case called {case_id!r} in {root}. An example is 'case-001'.")
+    return folders[case_id]
+
+
 def _write_record(path: Path, record: Record) -> None:
     path.write_text(record.model_dump_json(indent=2) + "\n", encoding="utf-8", newline="\n")
 
@@ -95,12 +124,16 @@ def _load[R: Record](kind: type[R], paths: Iterable[Path], root: Path) -> list[R
         except FileNotFoundError as error:
             raise _no_dataset(root) from error
         except (OSError, ValidationError) as error:
-            raise DatasetError(
-                f"Could not read {path}. Run `invoice-agent generate` to rebuild the dataset."
-            ) from error
+            raise _unreadable(path) from error
     if not records:
         raise _no_dataset(root)
     return records
+
+
+def _unreadable(path: Path) -> DatasetError:
+    return DatasetError(
+        f"Could not read {path}. Run `invoice-agent generate` to rebuild the dataset."
+    )
 
 
 def _no_dataset(root: Path) -> DatasetError:

@@ -2,16 +2,22 @@
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
 from invoice_agent.baseline import predict
+from invoice_agent.gemini import GeminiModel
+from invoice_agent.llm import ModelError, SavedReplies
+from invoice_agent.run import run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.storage import (
     DatasetError,
     load_answers,
+    load_case_files,
     load_cases,
     load_seed,
+    load_split,
     write_dataset,
 )
 
@@ -24,7 +30,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         args.run(args)
-    except (DatasetError, CommandError) as error:
+    except (DatasetError, ModelError, CommandError) as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -43,6 +49,13 @@ def _parser() -> argparse.ArgumentParser:
     baseline.add_argument("--data", type=Path, default=Path("data"))
     baseline.add_argument("--out", type=Path, default=Path("results"))
     baseline.set_defaults(run=_baseline)
+
+    run = commands.add_parser("run", help="check one invoice with the agent")
+    run.add_argument("case_id", metavar="CASE_ID", help="a development case, such as case-001")
+    run.add_argument("--data", type=Path, default=Path("data"))
+    run.add_argument("--model", default="gemini-3.5-flash-lite")
+    run.add_argument("--replies", type=Path, default=Path(".replies"), help="saved model replies")
+    run.set_defaults(run=_run)
     return parser
 
 
@@ -69,6 +82,22 @@ def _baseline(args: argparse.Namespace) -> None:
     except OSError as error:
         raise CommandError(f"Could not write results to {args.out}: {error}") from error
     print(table)
+
+
+def _run(args: argparse.Namespace) -> None:
+    if load_split(args.data, args.case_id) != "dev":
+        raise CommandError(
+            f"{args.case_id} is held back for the final score. Choose a development case."
+        )
+    records, pdf = load_case_files(args.data, args.case_id)
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        raise CommandError("Set GEMINI_API_KEY to a Gemini API key first. The README explains how.")
+    model = SavedReplies(GeminiModel(args.model, key), args.replies)
+    result = run_case(args.case_id, records, pdf, model)
+    # A result can quote the model, and a Windows console cannot show every character.
+    sys.stdout.reconfigure(errors="replace")
+    print(to_text(result))
 
 
 def _write_text(path: Path, text: str) -> None:
