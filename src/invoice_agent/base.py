@@ -1,6 +1,10 @@
 """The record base class, and the clause that both contracts and terms use."""
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
+
+Split = Literal["dev", "held_back"]
 
 
 class Record(BaseModel):

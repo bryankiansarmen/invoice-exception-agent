@@ -3,8 +3,8 @@
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from random import Random
-from typing import Literal
 
+from invoice_agent.base import Clause, Split
 from invoice_agent.models import (
     Answer,
     Case,
@@ -21,15 +21,17 @@ from invoice_agent.models import (
 from invoice_agent.money import VAT_BP, apply_bp, with_tax
 from invoice_agent.pdf import LAYOUTS
 from invoice_agent.terms import (
+    Amendment,
     PermittedCharge,
     PriceIncrease,
     ShortDelivery,
     TaxExempt,
     Term,
-    boilerplate,
+    amendment_clause,
     is_active,
     to_clause,
 )
+from invoice_agent.wording import FILLER, STANDING
 
 CASE_MIX = (
     (ExceptionType.CLEAN, "unused_increase", 15),
@@ -56,6 +58,7 @@ CASE_MIX = (
 )
 
 LIMITS_BP = (500, 800, 1000)
+CONTRACT_LENGTH = (40, 60)  # Clauses, with amendments counted.
 CHARGES = ("Freight", "Fuel surcharge", "Special packaging", "Weekend delivery")
 SUPPLIERS = (
     "Balangkas Industrial Supply",
@@ -91,8 +94,9 @@ PRODUCTS = (
 class _Spec:
     exception_type: ExceptionType
     variant: str
-    split: Literal["dev", "held_back"]
+    split: Split
     at_limit: bool
+    amended: bool  # Only has an effect when a clause decides the case.
 
 
 @dataclass
@@ -112,6 +116,7 @@ class _Draft:
     added_to_total: int = 0
     clause_ids: list[str] = field(default_factory=list)
     earlier_number: str | None = None
+    # The deciding term as it stands on the invoice date, after any amendment.
     term: Term | None = None
     needs_contract: bool = False
     # What is owed before tax, compared with the order at its own prices and quantities.
@@ -131,7 +136,15 @@ def _specs() -> list[_Spec]:
     for exception_type, variant, count in CASE_MIX:
         for index in range(count):
             split = "held_back" if position[exception_type] % 3 == 2 else "dev"
-            specs.append(_Spec(exception_type, variant, split, at_limit=index % 2 == 0))
+            specs.append(
+                _Spec(
+                    exception_type,
+                    variant,
+                    split,
+                    at_limit=index % 2 == 0,
+                    amended=position[exception_type] % 2 == 1,
+                )
+            )
             position[exception_type] += 1
     return specs
 
@@ -155,7 +168,7 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     decoy = _order(rng, decoy_number, supplier_id, decoy_ordered_on, products[3:])
 
     # One pool for every clause, so a number does not show which clauses matter.
-    clause_ids = [f"{section}.{part}" for section in range(1, 10) for part in range(1, 4)]
+    clause_ids = [f"{section}.{part}" for section in range(1, 21) for part in range(1, 5)]
     rng.shuffle(clause_ids)
 
     draft = _Draft(
@@ -214,14 +227,38 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
             lines=tuple(ReceiptLine(sku=x.sku, quantity=x.quantity) for x in decoy.lines),
         ),
     ]
-    terms = [draft.term] if draft.term else []
-    terms += _irrelevant_terms(rng, draft, spec)
+    first_written, amendments = draft.term, []
+    # Drawn before looking at the case, so the counts do not show whether it is amended.
+    in_effect = rng.randint(1, 3)
+    not_yet_in_effect = rng.randint(max(0, 2 - in_effect), 3 - in_effect)
+    if draft.needs_contract and spec.amended:
+        first_written, draft.term, amendment = _amended(
+            rng, issue_date, draft.term, rng.choice(_DECIDING_CHANGES[spec.variant])
+        )
+        amendments.append(amendment)
+        in_effect -= 1
+    irrelevant, more = _amend_irrelevant_terms(
+        rng, issue_date, _irrelevant_terms(rng, draft, spec), in_effect, not_yet_in_effect
+    )
+    amendments += more
+    terms = [first_written] if first_written else []
+    terms += irrelevant
+    if draft.needs_contract and is_active(draft.term, issue_date) and rng.random() < 0.6:
+        terms.append(_earlier_version(rng, draft))
     # Sorted by number, so the position does not show which term decides the case.
-    terms.sort(key=lambda t: t.clause_id)
-    clauses = [
-        *(c.model_copy(update={"clause_id": clause_ids.pop()}) for c in boilerplate(1)),
-        *(to_clause(term) for term in terms),
+    terms.sort(key=lambda t: _by_number(t.clause_id))
+    amendments = [
+        a.model_copy(update={"clause_id": f"A{n}.1"})
+        for n, a in enumerate(sorted(amendments, key=lambda a: a.effective), start=1)
     ]
+    clauses = [to_clause(term, spec.split) for term in terms]
+    filler = rng.sample(
+        FILLER, rng.randint(*CONTRACT_LENGTH) - len(clauses) - len(STANDING) - len(amendments)
+    )
+    clauses += [Clause(clause_id=clause_ids.pop(), text=text) for text in (*STANDING, *filler)]
+    clauses.sort(key=lambda c: _by_number(c.clause_id))
+    clauses += [amendment_clause(a, spec.split) for a in amendments]
+    clause_id = draft.term.clause_id if draft.term and draft.needs_contract else None
     case = Case(
         case_id=case_id,
         layout=rng.randrange(LAYOUTS),
@@ -232,7 +269,7 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         contract=Contract(
             contract_id=f"CTR-{supplier + 1:02d}",
             supplier_id=supplier_id,
-            clauses=tuple(sorted(clauses, key=lambda c: c.clause_id)),
+            clauses=tuple(clauses),
         ),
         prior_invoices=tuple(prior_invoices),
     )
@@ -243,8 +280,10 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         exception_type=spec.exception_type,
         payable=_payable(draft),
         needs_contract=draft.needs_contract,
-        clause_id=draft.term.clause_id if draft.term and draft.needs_contract else None,
+        clause_id=clause_id,
+        amended_by=next((a.clause_id for a in amendments if a.target == clause_id), None),
         terms=tuple(terms),
+        amendments=tuple(amendments),
     )
     return case, answer
 
@@ -395,6 +434,15 @@ _PLANTERS = {
 }
 
 _TERM_KINDS = (PriceIncrease, PermittedCharge, ShortDelivery, TaxExempt)
+# How an amendment can have changed the deciding clause. Each gives a wrong amount if missed.
+_DECIDING_CHANGES = {
+    "within": ("extend", "raise"),
+    "exempt": ("extend",),
+    "over_cap": ("lower",),
+    "beyond": ("lower",),
+    "expired": ("cut_short",),
+    "not_yet": ("postpone",),
+}
 # Clean cases are listed because `unused_increase` already has a price increase.
 _KIND_THAT_DECIDES = {
     ExceptionType.CLEAN: PriceIncrease,
@@ -411,19 +459,114 @@ def _departure(rng: Random, spec: _Spec, limit: int, step: int) -> int:
         return limit + rng.randint(1, limit // step) * step
     if spec.variant == "within" and spec.at_limit:
         return limit
-    return limit - rng.randint(1, limit // step - 1) * step
+    # Above half the limit, so that a case still turns on an amendment that doubled it.
+    return limit - rng.randint(1, (limit - 1) // (2 * step)) * step
 
 
 def _irrelevant_terms(rng: Random, draft: _Draft, spec: _Spec) -> list[Term]:
     """Terms that a reader must rule out. None of them changes the type or the amount."""
     own_kind = _KIND_THAT_DECIDES.get(spec.exception_type)
     kinds = [k for k in _TERM_KINDS if k is not own_kind]
-    terms = [_irrelevant_term(rng, draft, kind) for kind in rng.sample(kinds, rng.randint(2, 3))]
+    # At least three, because a contract can have three amendments that do not matter.
+    chosen = rng.sample(kinds, rng.randint(3, len(kinds)))
+    terms = [_irrelevant_term(rng, draft, kind) for kind in chosen]
     if draft.charges:
         terms.append(_irrelevant_term(rng, draft, PermittedCharge))
-    if draft.needs_contract and is_active(draft.term, draft.issue_date) and rng.random() < 0.6:
-        terms.append(_earlier_version(rng, draft))
     return terms
+
+
+def _amended(
+    rng: Random, issue_date: date, term: Term, change: str
+) -> tuple[Term, Term, Amendment]:
+    """The term as first written, the term on the invoice date, and the amendment between them.
+
+    Deciding and irrelevant terms both come through here, so their amendments look alike.
+    """
+    if change == "extend":
+        # The end first written has passed, and the planter may have opened the term after it.
+        first_value = _days_before(rng, min(issue_date, term.end), 1, 45)
+        term = term.model_copy(update={"start": _days_before(rng, first_value, 90, 300)})
+        name, effective = "end", _days_before(rng, first_value, 0, 30)
+    elif change == "cut_short":
+        first_value = issue_date + timedelta(days=rng.randint(1, 180))
+        name, effective = "end", _days_before(rng, term.end, 0, 30)
+    elif change == "postpone":
+        first_value = _days_before(rng, issue_date, 1, 60)
+        name, effective = "start", _days_before(rng, first_value, 0, 30)
+    else:
+        name = _limit_name(term)
+        value = getattr(term, name)
+        first_value = value * 2 if change == "lower" else value // 2
+        effective = _days_before(rng, min(issue_date, term.end), 0, 45)
+    amendment = _amendment(term, effective, name, getattr(term, name))
+    return term.model_copy(update={name: first_value}), term, amendment
+
+
+def _amend_irrelevant_terms(
+    rng: Random, issue_date: date, terms: list[Term], in_effect: int, not_yet_in_effect: int
+) -> tuple[list[Term], list[Amendment]]:
+    """The terms as first written, and amendments to some of them that do not matter."""
+    first_written, amendments = [], []
+    for index, term in enumerate(rng.sample(terms, len(terms))):
+        if index < in_effect:
+            if isinstance(term, TaxExempt):
+                # Any other change would leave an exemption that once covered the invoice.
+                changes = ["extend"] if term.end < issue_date else []
+            else:
+                changes = ["lower", "raise"]
+                if term.end < issue_date:
+                    changes += ["extend", "cut_short"]
+                elif term.start > issue_date:
+                    changes += ["postpone"]
+                else:
+                    changes += ["extend"]
+            if changes:
+                term, _, amendment = _amended(rng, issue_date, term, rng.choice(changes))
+            else:
+                amendment = _postponed_again(rng, issue_date, term)
+            amendments.append(amendment)
+        elif index < in_effect + not_yet_in_effect:
+            amendments.append(_future_amendment(rng, issue_date, term))
+        first_written.append(term)
+    return first_written, amendments
+
+
+def _postponed_again(rng: Random, issue_date: date, term: Term) -> Amendment:
+    """Moves a start that is after the invoice date to a later one."""
+    start = term.start + timedelta(days=rng.randint(1, 60))
+    return _amendment(term, _days_before(rng, issue_date, 0, 30), "start", start)
+
+
+def _future_amendment(rng: Random, issue_date: date, term: Term) -> Amendment:
+    """An amendment that takes effect after the invoice date."""
+    effective = issue_date + timedelta(days=rng.randint(1, 60))
+    names = ["end"]
+    if term.start > effective:
+        names.append("start")
+    if term.end >= effective and not isinstance(term, TaxExempt):
+        names.append(_limit_name(term))
+    name = rng.choice(names)
+    if name == "end":
+        value = max(term.end, effective) + timedelta(days=rng.randint(30, 180))
+    elif name == "start":
+        value = term.start + timedelta(days=rng.randint(1, 60))
+    else:
+        limit = getattr(term, name)
+        value = rng.choice((limit // 2, limit * 2))
+    return _amendment(term, effective, name, value)
+
+
+def _limit_name(term: Term) -> str:
+    return "cap" if isinstance(term, PermittedCharge) else "max_bp"
+
+
+def _amendment(term: Term, effective: date, name: str, value: date | int) -> Amendment:
+    # Numbered later, once all the amendments of the contract are known.
+    return Amendment(clause_id="", target=term.clause_id, effective=effective, **{name: value})
+
+
+def _by_number(clause_id: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in clause_id.split("."))
 
 
 def _irrelevant_term(rng: Random, draft: _Draft, kind: type) -> Term:

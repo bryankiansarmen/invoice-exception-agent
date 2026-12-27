@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -96,6 +97,16 @@ def test_loading_a_damaged_record_names_the_file(tmp_path):
     (tmp_path / "answers" / "case-005.json").write_text("{")
     with pytest.raises(DatasetError, match="case-005"):
         load_answers(tmp_path)
+
+
+def test_a_dataset_from_an_older_version_says_to_generate_again(tmp_path):
+    write_dataset(tmp_path / "d", 7)
+    path = tmp_path / "d" / "answers" / "case-001.json"
+    answer = json.loads(path.read_text(encoding="utf-8"))
+    del answer["amendments"]
+    path.write_text(json.dumps(answer), encoding="utf-8")
+    with pytest.raises(DatasetError, match="invoice-agent generate"):
+        load_answers(tmp_path / "d")
 
 
 def test_generate_command_reports_what_it_wrote(tmp_path, capsys):
