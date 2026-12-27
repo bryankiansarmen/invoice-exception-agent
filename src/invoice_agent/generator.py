@@ -1,0 +1,411 @@
+"""Build labelled invoice cases from a seed, with at most one planted error each."""
+
+from dataclasses import dataclass, field
+from datetime import date, timedelta
+from random import Random
+from typing import Literal
+
+from invoice_agent.models import (
+    Answer,
+    Case,
+    Charge,
+    Contract,
+    ExceptionType,
+    Invoice,
+    InvoiceLine,
+    OrderLine,
+    PurchaseOrder,
+    Receipt,
+    ReceiptLine,
+)
+from invoice_agent.money import VAT_BP, apply_bp, with_tax
+from invoice_agent.terms import (
+    PermittedCharge,
+    PriceIncrease,
+    ShortDelivery,
+    TaxExempt,
+    Term,
+    boilerplate,
+    to_clause,
+)
+
+CASE_MIX = (
+    (ExceptionType.CLEAN, "unused_increase", 15),
+    (ExceptionType.CLEAN, "plain", 15),
+    (ExceptionType.UNIT_PRICE, "within", 5),
+    (ExceptionType.UNIT_PRICE, "over_cap", 4),
+    (ExceptionType.UNIT_PRICE, "expired", 2),
+    (ExceptionType.UNIT_PRICE, "not_yet", 2),
+    (ExceptionType.UNIT_PRICE, "no_clause", 2),
+    (ExceptionType.QUANTITY, "within", 7),
+    (ExceptionType.QUANTITY, "beyond", 5),
+    (ExceptionType.QUANTITY, "no_clause", 3),
+    (ExceptionType.CHARGE, "within", 5),
+    (ExceptionType.CHARGE, "over_cap", 5),
+    (ExceptionType.CHARGE, "expired", 3),
+    (ExceptionType.CHARGE, "no_clause", 2),
+    (ExceptionType.TAX_TOTAL, "exempt", 7),
+    (ExceptionType.TAX_TOTAL, "wrong_tax", 4),
+    (ExceptionType.TAX_TOTAL, "wrong_total", 4),
+    (ExceptionType.DUPLICATE, "same_number", 8),
+    (ExceptionType.DUPLICATE, "new_number", 7),
+    (ExceptionType.ORDER_NUMBER, "missing", 8),
+    (ExceptionType.ORDER_NUMBER, "wrong", 7),
+)
+
+LAYOUT_COUNT = 3
+LIMITS_BP = (500, 800, 1000)
+CHARGES = ("Freight", "Fuel surcharge", "Special packaging", "Weekend delivery")
+SUPPLIERS = (
+    "Balangkas Industrial Supply",
+    "Dalisay Paper Trading",
+    "Habagat Packaging Works",
+    "Kalasag Safety Goods",
+    "Lakambini Office Depot",
+    "Mabilog Hardware Trading",
+    "Northfold Components",
+    "Pulang Lupa Ceramics",
+    "Quillmark Stationers",
+    "Silangan Fasteners",
+    "Tanglaw Lighting Supply",
+    "Verdemar Cleaning Products",
+)
+PRODUCTS = (
+    ("BLT-010", "Hex bolt, box of 100"),
+    ("BXC-220", "Corrugated carton, medium"),
+    ("CLN-075", "Floor cleaner, 4 L"),
+    ("GLV-031", "Work gloves, pair"),
+    ("LMP-118", "LED tube lamp, 18 W"),
+    ("MSK-052", "Dust mask, box of 50"),
+    ("PPR-A41", "Copy paper A4, ream"),
+    ("SHV-300", "Steel shelf panel"),
+    ("STR-090", "Stretch film roll"),
+    ("TPE-048", "Packing tape, 48 mm"),
+    ("TWL-012", "Paper towel, pack of 12"),
+    ("WRE-205", "Copper wire, 20 m"),
+)
+
+
+@dataclass(frozen=True)
+class _Spec:
+    exception_type: ExceptionType
+    variant: str
+    split: Literal["dev", "held_back"]
+    at_limit: bool
+
+
+@dataclass
+class _Draft:
+    """A correct invoice for `order`, until a planter changes it."""
+
+    order: PurchaseOrder
+    decoy: PurchaseOrder
+    issue_date: date
+    number: str
+    spare_number: str
+    order_number: str | None
+    prices: dict[str, int]
+    received: dict[str, int]
+    charges: list[Charge] = field(default_factory=list)
+    tax_bp: int = VAT_BP
+    added_to_total: int = 0
+    earlier_number: str | None = None
+    term: Term | None = None
+    needs_contract: bool = False
+    # What is owed before tax, compared with the order at its own prices and quantities.
+    owed_extra: int = 0
+
+
+def generate(seed: int) -> list[tuple[Case, Answer]]:
+    rng = Random(seed)
+    specs = _specs()
+    rng.shuffle(specs)
+    return [_build(rng, f"case-{n:03d}", spec) for n, spec in enumerate(specs, start=1)]
+
+
+def _specs() -> list[_Spec]:
+    specs = []
+    position = dict.fromkeys(ExceptionType, 0)
+    for exception_type, variant, count in CASE_MIX:
+        for index in range(count):
+            split = "held_back" if position[exception_type] % 3 == 2 else "dev"
+            specs.append(_Spec(exception_type, variant, split, at_limit=index % 2 == 0))
+            position[exception_type] += 1
+    return specs
+
+
+def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
+    supplier = rng.randrange(len(SUPPLIERS))
+    supplier_id, supplier_name = f"SUP-{supplier + 1:02d}", SUPPLIERS[supplier]
+
+    issue_date = date(2026, 1, 15) + timedelta(days=rng.randint(0, 330))
+    ordered_on = _days_before(rng, issue_date, 20, 60)
+    decoy_ordered_on = _days_before(rng, ordered_on, 10, 60)
+    received_on = ordered_on + timedelta(days=rng.randint(5, 15))
+    decoy_received_on = decoy_ordered_on + timedelta(days=rng.randint(3, 8))
+
+    products = rng.sample(PRODUCTS, 6)
+    order_number, decoy_number = (f"PO-{n}" for n in rng.sample(range(10_000, 100_000), 2))
+    number, spare_number, decoy_invoice_number = (
+        f"INV-{n}" for n in rng.sample(range(10_000, 100_000), 3)
+    )
+    order = _order(rng, order_number, supplier_id, ordered_on, products[:3])
+    decoy = _order(rng, decoy_number, supplier_id, decoy_ordered_on, products[3:])
+
+    draft = _Draft(
+        order=order,
+        decoy=decoy,
+        issue_date=issue_date,
+        number=number,
+        spare_number=spare_number,
+        order_number=order.number,
+        prices={line.sku: line.unit_price for line in order.lines},
+        received={line.sku: line.quantity for line in order.lines},
+    )
+    _PLANTERS[spec.exception_type](rng, draft, spec)
+
+    invoice = _invoice(
+        supplier_name,
+        order,
+        number=draft.number,
+        order_number=draft.order_number,
+        issue_date=issue_date,
+        prices=draft.prices,
+        charges=draft.charges,
+        tax_bp=draft.tax_bp,
+        added_to_total=draft.added_to_total,
+    )
+    prior_invoices = [
+        _invoice(
+            supplier_name,
+            decoy,
+            number=decoy_invoice_number,
+            order_number=decoy.number,
+            issue_date=decoy_received_on + timedelta(days=rng.randint(1, 5)),
+        )
+    ]
+    if draft.earlier_number:
+        gap = (issue_date - received_on).days
+        prior_invoices.append(
+            invoice.model_copy(
+                update={
+                    "number": draft.earlier_number,
+                    "issue_date": _days_before(rng, issue_date, 1, gap),
+                }
+            )
+        )
+
+    receipts = [
+        Receipt(
+            order_number=order.number,
+            received_date=received_on,
+            lines=tuple(ReceiptLine(sku=s, quantity=q) for s, q in draft.received.items()),
+        ),
+        Receipt(
+            order_number=decoy.number,
+            received_date=decoy_received_on,
+            lines=tuple(ReceiptLine(sku=x.sku, quantity=x.quantity) for x in decoy.lines),
+        ),
+    ]
+    terms = (draft.term,) if draft.term else ()
+    clauses = [*boilerplate(rng.choice((1, 6))), *(to_clause(term) for term in terms)]
+    case = Case(
+        case_id=case_id,
+        layout=rng.randrange(LAYOUT_COUNT),
+        invoice=invoice,
+        # Sorted by number, so the position does not show which order is the true one.
+        orders=tuple(sorted((order, decoy), key=lambda o: o.number)),
+        receipts=tuple(sorted(receipts, key=lambda r: r.order_number)),
+        contract=Contract(
+            contract_id=f"CTR-{supplier + 1:02d}",
+            supplier_id=supplier_id,
+            clauses=tuple(sorted(clauses, key=lambda c: c.clause_id)),
+        ),
+        prior_invoices=tuple(prior_invoices),
+    )
+    answer = Answer(
+        case_id=case_id,
+        split=spec.split,
+        variant=spec.variant,
+        exception_type=spec.exception_type,
+        payable=_payable(draft),
+        needs_contract=draft.needs_contract,
+        clause_id=draft.term.clause_id if draft.term and draft.needs_contract else None,
+        terms=terms,
+    )
+    return case, answer
+
+
+def _payable(draft: _Draft) -> int:
+    if draft.earlier_number:
+        return 0
+    subtotal = sum(x.quantity * x.unit_price for x in draft.order.lines) + draft.owed_extra
+    return subtotal if isinstance(draft.term, TaxExempt) else with_tax(subtotal)
+
+
+def _order(
+    rng: Random,
+    number: str,
+    supplier_id: str,
+    issue_date: date,
+    products: list[tuple[str, str]],
+) -> PurchaseOrder:
+    lines = tuple(
+        OrderLine(
+            sku=sku,
+            description=description,
+            quantity=rng.randint(1, 10) * 100,
+            unit_price=rng.randint(5, 200) * 10_000,
+        )
+        for sku, description in products[: rng.randint(1, 3)]
+    )
+    return PurchaseOrder(number=number, supplier_id=supplier_id, issue_date=issue_date, lines=lines)
+
+
+def _invoice(
+    supplier_name: str,
+    order: PurchaseOrder,
+    *,
+    number: str,
+    order_number: str | None,
+    issue_date: date,
+    prices: dict[str, int] | None = None,
+    charges: list[Charge] | None = None,
+    tax_bp: int = VAT_BP,
+    added_to_total: int = 0,
+) -> Invoice:
+    """Bill the ordered quantities, at the order prices unless `prices` is given."""
+    lines = []
+    for line in order.lines:
+        price = prices[line.sku] if prices else line.unit_price
+        lines.append(
+            InvoiceLine(
+                sku=line.sku,
+                description=line.description,
+                quantity=line.quantity,
+                unit_price=price,
+                amount=line.quantity * price,
+            )
+        )
+    charges = charges or []
+    subtotal = sum(x.amount for x in lines) + sum(c.amount for c in charges)
+    tax = apply_bp(subtotal, tax_bp)
+    return Invoice(
+        number=number,
+        supplier_id=order.supplier_id,
+        supplier_name=supplier_name,
+        order_number=order_number,
+        issue_date=issue_date,
+        lines=tuple(lines),
+        charges=tuple(charges),
+        subtotal=subtotal,
+        tax=tax,
+        total=subtotal + tax + added_to_total,
+    )
+
+
+def _plant_clean(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    if spec.variant == "unused_increase":
+        draft.term = PriceIncrease(
+            **_clause_dates(rng, draft.issue_date, "active"), max_bp=rng.choice(LIMITS_BP)
+        )
+
+
+def _plant_unit_price(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    line = rng.choice(draft.order.lines)
+    max_bp = rng.choice(LIMITS_BP)
+    limit = apply_bp(line.unit_price, max_bp)
+    increase = _departure(rng, spec, limit, step=100)
+    draft.prices[line.sku] += increase
+    if spec.variant == "no_clause":
+        return
+    draft.needs_contract = True
+    draft.term = PriceIncrease(**_clause_dates(rng, draft.issue_date, spec.variant), max_bp=max_bp)
+    if spec.variant in ("within", "over_cap"):
+        draft.owed_extra = line.quantity * min(increase, limit)
+
+
+def _plant_quantity(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    line = rng.choice(draft.order.lines)
+    max_bp = rng.choice(LIMITS_BP)
+    shortfall = _departure(rng, spec, apply_bp(line.quantity, max_bp), step=1)
+    draft.received[line.sku] -= shortfall
+    if spec.variant != "within":
+        draft.owed_extra = -shortfall * line.unit_price
+    if spec.variant != "no_clause":
+        draft.needs_contract = True
+        draft.term = ShortDelivery(**_clause_dates(rng, draft.issue_date, "active"), max_bp=max_bp)
+
+
+def _plant_charge(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    description = rng.choice(CHARGES)
+    cap = rng.randint(10, 50) * 10_000
+    amount = _departure(rng, spec, cap, step=2_500)
+    draft.charges.append(Charge(description=description, amount=amount))
+    if spec.variant == "no_clause":
+        return
+    draft.needs_contract = True
+    draft.term = PermittedCharge(
+        **_clause_dates(rng, draft.issue_date, spec.variant), description=description, cap=cap
+    )
+    if spec.variant in ("within", "over_cap"):
+        draft.owed_extra = min(amount, cap)
+
+
+def _plant_tax_total(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    if spec.variant == "exempt":
+        # The invoice bills the usual VAT although the contract exempts it.
+        draft.needs_contract = True
+        draft.term = TaxExempt(**_clause_dates(rng, draft.issue_date, "active"))
+    elif spec.variant == "wrong_tax":
+        draft.tax_bp = rng.choice((1300, 1500, 1800, 2100))
+    else:
+        draft.added_to_total = rng.randint(1, 90) * 10_000
+
+
+def _plant_duplicate(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    draft.earlier_number = draft.number if spec.variant == "same_number" else draft.spare_number
+
+
+def _plant_order_number(rng: Random, draft: _Draft, spec: _Spec) -> None:
+    draft.order_number = None if spec.variant == "missing" else draft.decoy.number
+
+
+_PLANTERS = {
+    ExceptionType.CLEAN: _plant_clean,
+    ExceptionType.UNIT_PRICE: _plant_unit_price,
+    ExceptionType.QUANTITY: _plant_quantity,
+    ExceptionType.CHARGE: _plant_charge,
+    ExceptionType.TAX_TOTAL: _plant_tax_total,
+    ExceptionType.DUPLICATE: _plant_duplicate,
+    ExceptionType.ORDER_NUMBER: _plant_order_number,
+}
+
+
+def _departure(rng: Random, spec: _Spec, limit: int, step: int) -> int:
+    """How far the invoice departs from what was agreed, in multiples of `step` off the limit."""
+    if spec.variant in ("over_cap", "beyond"):
+        return limit + rng.randint(1, limit // step) * step
+    if spec.variant == "within" and spec.at_limit:
+        return limit
+    return limit - rng.randint(1, limit // step - 1) * step
+
+
+def _clause_dates(rng: Random, issue_date: date, variant: str) -> dict:
+    """A clause ID, with dates that exclude the invoice date only for `expired` and `not_yet`."""
+    if variant == "expired":
+        end = _days_before(rng, issue_date, 1, 45)
+        start = _days_before(rng, end, 90, 300)
+    elif variant == "not_yet":
+        start = issue_date + timedelta(days=rng.randint(1, 45))
+        end = start + timedelta(days=rng.randint(90, 300))
+    else:
+        start = _days_before(rng, issue_date, 0, 120)
+        end = issue_date + timedelta(days=rng.randint(0, 180))
+    # Sections 4 and 5 are never used by the boilerplate.
+    clause_id = f"{rng.randint(4, 5)}.{rng.randint(1, 3)}"
+    return {"clause_id": clause_id, "start": start, "end": end}
+
+
+def _days_before(rng: Random, day: date, fewest: int, most: int) -> date:
+    return day - timedelta(days=rng.randint(fewest, most))
