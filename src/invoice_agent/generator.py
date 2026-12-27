@@ -31,7 +31,7 @@ from invoice_agent.terms import (
     is_active,
     to_clause,
 )
-from invoice_agent.wording import FILLER, STANDING
+from invoice_agent.wording import FILLER, SCHEDULES, STANDING
 
 CASE_MIX = (
     (ExceptionType.CLEAN, "unused_increase", 15),
@@ -59,6 +59,7 @@ CASE_MIX = (
 
 LIMITS_BP = (500, 800, 1000)
 CONTRACT_LENGTH = (40, 60)  # Clauses, with amendments counted.
+LONG_CONTRACT_EXTRA = (130, 150)  # Product schedules added to a long contract.
 CHARGES = ("Freight", "Fuel surcharge", "Special packaging", "Weekend delivery")
 SUPPLIERS = (
     "Balangkas Industrial Supply",
@@ -97,6 +98,7 @@ class _Spec:
     split: Split
     at_limit: bool
     amended: bool  # Only has an effect when a clause decides the case.
+    long: bool
 
 
 @dataclass
@@ -127,7 +129,7 @@ def generate(seed: int) -> list[tuple[Case, Answer]]:
     rng = Random(seed)
     specs = _specs()
     rng.shuffle(specs)
-    return [_build(rng, f"case-{n:03d}", spec) for n, spec in enumerate(specs, start=1)]
+    return [_build(rng, seed, f"case-{n:03d}", spec) for n, spec in enumerate(specs, start=1)]
 
 
 def _specs() -> list[_Spec]:
@@ -143,13 +145,14 @@ def _specs() -> list[_Spec]:
                     split,
                     at_limit=index % 2 == 0,
                     amended=position[exception_type] % 2 == 1,
+                    long=position[exception_type] % 4 in (1, 2),
                 )
             )
             position[exception_type] += 1
     return specs
 
 
-def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
+def _build(rng: Random, seed: int, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     supplier = rng.randrange(len(SUPPLIERS))
     supplier_id, supplier_name = f"SUP-{supplier + 1:02d}", SUPPLIERS[supplier]
 
@@ -168,8 +171,13 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     decoy = _order(rng, decoy_number, supplier_id, decoy_ordered_on, products[3:])
 
     # One pool for every clause, so a number does not show which clauses matter.
-    clause_ids = [f"{section}.{part}" for section in range(1, 21) for part in range(1, 5)]
+    clause_ids = _clause_ids(sections=20)
     rng.shuffle(clause_ids)
+    # Its own generator, because one more draw from `rng` would change every later case.
+    long_rng = Random(f"{seed}/{case_id}/long")
+    if spec.long:
+        clause_ids = _clause_ids(sections=60)
+        long_rng.shuffle(clause_ids)
 
     draft = _Draft(
         order=order,
@@ -255,6 +263,8 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     filler = rng.sample(
         FILLER, rng.randint(*CONTRACT_LENGTH) - len(clauses) - len(STANDING) - len(amendments)
     )
+    if spec.long:
+        filler += long_rng.sample(_schedules(), long_rng.randint(*LONG_CONTRACT_EXTRA))
     clauses += [Clause(clause_id=clause_ids.pop(), text=text) for text in (*STANDING, *filler)]
     clauses.sort(key=lambda c: _by_number(c.clause_id))
     clauses += [amendment_clause(a, spec.split) for a in amendments]
@@ -286,6 +296,23 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         amendments=tuple(amendments),
     )
     return case, answer
+
+
+def _clause_ids(sections: int) -> list[str]:
+    return [f"{section}.{part}" for section in range(1, sections + 1) for part in range(1, 5)]
+
+
+def _schedules() -> list[str]:
+    """Every schedule clause for every product."""
+    texts = []
+    for _, description in PRODUCTS:
+        acronym = description[1].isupper()
+        inside = description if acronym else description[0].lower() + description[1:]
+        texts += [
+            text.format(product=description if text.startswith("{product}") else inside)
+            for text in SCHEDULES
+        ]
+    return texts
 
 
 def _payable(draft: _Draft) -> int:
