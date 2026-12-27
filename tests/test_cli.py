@@ -1,13 +1,15 @@
 import io
 import json
+import re
 import sys
 
+import psycopg
 import pytest
-from fakes import FakeEmbedder, FakeModel, FakeReranker, call, printed, says
+from fakes import FakeEmbedder, FakeModel, FakeReranker, RightModel, call, printed, says
 
 from invoice_agent import cli
 from invoice_agent.cli import main
-from invoice_agent.llm import ModelError
+from invoice_agent.llm import ModelError, PacedModel
 from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 
@@ -203,3 +205,145 @@ def test_search_score_saves_the_table(dataset, local_models, database_url, tmp_p
     assert table in capsys.readouterr().out
     saved = json.loads((tmp_path / "results" / "search.json").read_text("utf-8"))
     assert len(saved["scores"]) == 10
+
+
+MODEL = "gemini-3.5-flash-lite"
+
+
+@pytest.fixture
+def score(dataset, tmp_path, monkeypatch, local_models):
+    """Run the score command with a model that is always right, and return what it answered."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    # The real pace would take minutes.
+    monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
+    cases, answers = load_cases(dataset), load_answers(dataset)
+
+    def score(database, *options, stop_after=None):
+        model = RightModel(cases, answers, stop_after)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        folders = ["--data", str(dataset), "--out", str(tmp_path / "results")]
+        folders += ["--replies", str(tmp_path / "replies"), "--database", database]
+        return main(["score", *folders, *options]), model.answered
+
+    return score
+
+
+@pytest.fixture
+def indexed(dataset, database_url, local_models):
+    assert main(["index", "--data", str(dataset), "--database", database_url]) == 0
+    return database_url
+
+
+@pytest.fixture
+def development_score(tmp_path):
+    """The part of a finished development score that a held-back run looks at."""
+    (tmp_path / "results").mkdir()
+    path = tmp_path / "results" / "agent.json"
+    path.write_text(json.dumps({"seed": 7, "model": MODEL}), encoding="utf-8")
+    return path
+
+
+def _held_back_ids(dataset):
+    return {a.case_id for a in load_answers(dataset) if a.split == "held_back"}
+
+
+def _saved(tmp_path, name):
+    text = (tmp_path / "results" / f"{name}.json").read_text("utf-8")
+    return text, json.loads(text)
+
+
+def test_score_writes_the_development_table(score, indexed, dataset, tmp_path, capsys):
+    code, _ = score(indexed)
+    assert code == 0
+    text, saved = _saved(tmp_path, "agent")
+    assert (saved["seed"], saved["model"]) == (7, MODEL)
+    assert [(s["method"], s["amount"]["total"]) for s in saved["scores"]] == [
+        ("rules", 80),
+        ("prompt", 80),
+        ("agent", 80),
+    ]
+    rules, prompt, agent = saved["scores"]
+    assert rules["amount"]["correct"] == 57
+    # It is always right, except where an exemption makes the invoice look clean.
+    assert prompt["amount"] == agent["amount"] and agent["amount"]["correct"] > 70
+    assert agent["clause_found"]["correct"] > 0 and prompt["clause_found"] is None
+    assert len(saved["outcomes"]) == 240
+    assert not any(case_id in text for case_id in _held_back_ids(dataset))
+    table = (tmp_path / "results" / "agent.md").read_text("utf-8")
+    assert table in capsys.readouterr().out
+
+
+def test_score_continues_where_it_stopped(score, indexed, tmp_path, capsys):
+    code, first = score(indexed, stop_after=50)
+    stopped = capsys.readouterr().err
+    assert code == 2 and re.search(r"Stopped at case-\d+, after \d+ of 80 cases", stopped)
+    assert "The free limit is used up." in stopped
+    assert not (tmp_path / "results").exists()
+
+    code, second = score(indexed)
+    assert code == 0 and len(first) == 50
+    assert len(set(first + second)) == len(first + second)
+
+
+def test_held_back_needs_the_development_score_first(score, indexed, capsys):
+    code, answered = score(indexed, "--held-back")
+    assert code == 2 and answered == []
+    assert "invoice-agent score" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("changes", [{"seed": 8}, {"model": "another"}])
+def test_held_back_needs_the_same_data_and_model(score, development_score, changes, capsys):
+    saved = json.loads(development_score.read_text("utf-8"))
+    development_score.write_text(json.dumps(saved | changes), encoding="utf-8")
+    code, answered = score(OFF, "--held-back")
+    assert code == 2 and answered == []
+    assert "development score" in capsys.readouterr().err
+
+
+def test_held_back_runs_once(score, indexed, development_score, dataset, tmp_path, capsys):
+    code, _ = score(indexed, "--held-back")
+    assert code == 0
+    text, saved = _saved(tmp_path, "agent-held-back")
+    assert [s["amount"]["total"] for s in saved["scores"]] == [40, 40, 40]
+    assert "outcomes" not in saved and "case-" not in text
+    assert "case-" not in capsys.readouterr().out
+
+    code, answered = score(indexed, "--held-back")
+    assert code == 2 and answered == []
+    assert "only once" in capsys.readouterr().err
+    assert _saved(tmp_path, "agent-held-back")[0] == text
+
+
+def test_held_back_can_continue_after_a_stop(score, indexed, development_score, tmp_path):
+    assert score(indexed, "--held-back", stop_after=30)[0] == 2
+    assert not (tmp_path / "results" / "agent-held-back.json").exists()
+    assert score(indexed, "--held-back")[0] == 0
+
+
+def test_held_back_progress_shows_no_results(score, indexed, development_score, capsys):
+    assert score(indexed, "--held-back")[0] == 0
+    assert capsys.readouterr().err.splitlines() == [f"{n} of 40 cases" for n in range(1, 41)]
+
+
+@pytest.mark.parametrize("problem", ["no key", "database off", "old index"])
+def test_score_checks_everything_before_the_first_request(
+    score, indexed, problem, monkeypatch, capsys
+):
+    database = OFF if problem == "database off" else indexed
+    if problem == "no key":
+        monkeypatch.delenv("GEMINI_API_KEY")
+    if problem == "old index":
+        with psycopg.connect(indexed) as connection:
+            # The last development case, so that checking only the first one is not enough.
+            connection.execute(
+                "DELETE FROM invoice_agent.clauses WHERE clause_id = '1.3' AND case_id = %s",
+                ("case-119",),
+            )
+    code, answered = score(database)
+    assert code == 2 and answered == []
+    expected = {
+        "no key": "GEMINI_API_KEY",
+        "database off": "docker compose up -d",
+        "old index": "invoice-agent index",
+    }
+    assert expected[problem] in capsys.readouterr().err

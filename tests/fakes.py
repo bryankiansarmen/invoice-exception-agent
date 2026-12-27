@@ -3,11 +3,15 @@
 import json
 from collections.abc import Iterable
 from functools import partial
+from io import BytesIO
 
-from invoice_agent.llm import Message, Reply, Request, ToolCall
-from invoice_agent.models import CaseRecords, Invoice
+from pypdf import PdfReader
+
+from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall
+from invoice_agent.models import Answer, Case, CaseRecords, Invoice
 from invoice_agent.money import format_php
 from invoice_agent.search import Search
+from invoice_agent.terms import amend
 from invoice_agent.tools import search_clauses
 
 
@@ -107,3 +111,59 @@ def printed(invoice: Invoice, **changes) -> str:
         "total": format_php(invoice.total),
     }
     return json.dumps(fields | changes)
+
+
+def right_submission(case: Case, answer: Answer, **changes) -> Reply:
+    """The submission of a model that makes no mistake, apart from `changes`."""
+    if answer.clause_id is None:
+        return call("submit_finding", **{"clause_id": None, "reason": "None fits."} | changes)
+    written = next(t for t in answer.terms if t.clause_id == answer.clause_id)
+    term = amend(written, answer.amendments, case.invoice.issue_date)
+    limit = None
+    if hasattr(term, "max_bp"):
+        limit = f"{term.max_bp / 100:g}%"
+    elif hasattr(term, "cap"):
+        limit = format_php(term.cap)
+    submission = {
+        "clause_id": term.clause_id,
+        "amendments": [
+            {"amendment_id": a.clause_id, "effective": a.effective.isoformat()}
+            for a in answer.amendments
+            if a.target == term.clause_id
+        ],
+        "kind": term.kind,
+        "start": term.start.isoformat(),
+        "end": term.end.isoformat(),
+        "limit": limit,
+        "charge": getattr(term, "description", None),
+        "reason": "This clause covers it.",
+    }
+    return call("submit_finding", **submission | changes)
+
+
+class RightModel:
+    """Makes no mistake on any case. After `stop_after` replies it fails, like a daily limit."""
+
+    name = "fake"
+
+    def __init__(self, cases: list[Case], answers: list[Answer], stop_after: int | None = None):
+        by_id = {answer.case_id: answer for answer in answers}
+        self._known = {case.invoice.number: (case, by_id[case.case_id]) for case in cases}
+        self._stop_after = stop_after
+        self.answered: list[str] = []
+
+    def generate(self, request: Request) -> Reply:
+        if len(self.answered) == self._stop_after:
+            raise ModelError("The free limit is used up.")
+        self.answered.append(request.model_dump_json())
+        first = request.messages[0]
+        if first.pdf is not None:
+            text = PdfReader(BytesIO(first.pdf)).pages[0].extract_text()
+            (number,) = [number for number in self._known if number in text]
+            return says(printed(self._known[number][0].invoice))
+        described, _ = json.JSONDecoder().raw_decode(first.text)
+        case, answer = self._known[described["invoice"]["number"]]
+        can_search = any(tool.name == "search_contract" for tool in request.tools)
+        if can_search and len(request.messages) == 1:
+            return call("search_contract", query=answer.clause_id or "price")
+        return right_submission(case, answer)

@@ -4,7 +4,7 @@ import logging
 from datetime import timedelta
 
 import pytest
-from fakes import FakeModel, call, calls, says, word_search
+from fakes import FakeModel, call, calls, right_submission, says, word_search
 
 from invoice_agent.agent import MAX_MODEL_CALLS, investigate
 from invoice_agent.base import Clause
@@ -13,7 +13,6 @@ from invoice_agent.matching import match_invoice, settle
 from invoice_agent.models import ExceptionType
 from invoice_agent.money import format_php
 from invoice_agent.search import SearchError
-from invoice_agent.terms import amend
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
 CASE, ANSWER = next(
@@ -32,29 +31,7 @@ def _investigate(replies, case=CASE, search=None):
 
 
 def _right(answer=ANSWER, case=CASE, **changes):
-    """The submission of a model that makes no mistake, apart from `changes`."""
-    written = next(t for t in answer.terms if t.clause_id == answer.clause_id)
-    term = amend(written, answer.amendments, case.invoice.issue_date)
-    limit = None
-    if hasattr(term, "max_bp"):
-        limit = f"{term.max_bp / 100:g}%"
-    elif hasattr(term, "cap"):
-        limit = format_php(term.cap)
-    submission = {
-        "clause_id": term.clause_id,
-        "amendments": [
-            {"amendment_id": a.clause_id, "effective": a.effective.isoformat()}
-            for a in answer.amendments
-            if a.target == term.clause_id
-        ],
-        "kind": term.kind,
-        "start": term.start.isoformat(),
-        "end": term.end.isoformat(),
-        "limit": limit,
-        "charge": getattr(term, "description", None),
-        "reason": "This clause covers it.",
-    }
-    return call("submit_finding", **submission | changes)
+    return right_submission(case, answer, **changes)
 
 
 def _amendments(clause_id, effective="2026-01-01"):
