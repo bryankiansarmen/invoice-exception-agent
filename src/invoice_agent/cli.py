@@ -7,6 +7,7 @@ import sys
 from functools import partial
 from pathlib import Path
 
+from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, SavedReplies
@@ -14,6 +15,8 @@ from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.run import run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, SearchError
+from invoice_agent.search_scoring import score_search
+from invoice_agent.search_scoring import to_markdown as search_to_markdown
 from invoice_agent.storage import (
     DatasetError,
     load_answers,
@@ -62,6 +65,12 @@ def _parser() -> argparse.ArgumentParser:
     _add_database(index)
     index.set_defaults(run=_index)
 
+    search_score = commands.add_parser("search-score", help="score the contract search")
+    search_score.add_argument("--data", type=Path, default=Path("data"))
+    _add_database(search_score)
+    search_score.add_argument("--out", type=Path, default=Path("results"))
+    search_score.set_defaults(run=_search_score)
+
     run = commands.add_parser("run", help="check one invoice with the agent")
     run.add_argument("case_id", metavar="CASE_ID", help="a development case, such as case-001")
     run.add_argument("--data", type=Path, default=Path("data"))
@@ -98,18 +107,9 @@ def _baseline(args: argparse.Namespace) -> None:
     try:
         scores = score(load_answers(args.data), predictions)
     except ValueError as error:
-        raise CommandError(
-            f"{error} Run `invoice-agent generate --out {args.data}` to rebuild the dataset."
-        ) from error
+        raise _broken_dataset(args.data, error) from error
     saved = {"seed": seed, "scores": {split: s.model_dump() for split, s in scores.items()}}
-    table = to_markdown(scores, seed)
-    try:
-        args.out.mkdir(parents=True, exist_ok=True)
-        _write_text(args.out / "baseline.json", json.dumps(saved, indent=2) + "\n")
-        _write_text(args.out / "baseline.md", table)
-    except OSError as error:
-        raise CommandError(f"Could not write results to {args.out}: {error}") from error
-    print(table)
+    _write_results(args.out, "baseline", saved, to_markdown(scores, seed))
 
 
 def _clause_index(args: argparse.Namespace) -> ClauseIndex:
@@ -120,6 +120,28 @@ def _index(args: argparse.Namespace) -> None:
     contracts = {case.case_id: case.contract for case in load_cases(args.data)}
     count = _clause_index(args).build(contracts)
     print(f"Stored {count:,} clauses from {len(contracts)} contracts")
+
+
+def _search_score(args: argparse.Namespace) -> None:
+    seed = load_seed(args.data)
+    cases = load_cases(args.data)
+    contracts = {case.case_id: case.contract for case in cases}
+    index = _clause_index(args)
+    # An index of another dataset would give a score that means nothing.
+    for case_id, contract in contracts.items():
+        index.for_case(case_id, contract)
+
+    def search(method: str, case_id: str, query: str) -> list[Clause]:
+        if method == "words":
+            return search_clauses(contracts[case_id].clauses, query)
+        return index.search(case_id, query, mode=method)
+
+    try:
+        scores = score_search(cases, load_answers(args.data), search)
+    except ValueError as error:
+        raise _broken_dataset(args.data, error) from error
+    saved = {"seed": seed, "scores": [s.model_dump() for s in scores]}
+    _write_results(args.out, "search", saved, search_to_markdown(scores, seed))
 
 
 def _run(args: argparse.Namespace) -> None:
@@ -141,6 +163,22 @@ def _run(args: argparse.Namespace) -> None:
     # A result can quote the model, and a Windows console cannot show every character.
     sys.stdout.reconfigure(errors="replace")
     print(to_text(result))
+
+
+def _broken_dataset(root: Path, error: ValueError) -> CommandError:
+    return CommandError(
+        f"{error} Run `invoice-agent generate --out {root}` to rebuild the dataset."
+    )
+
+
+def _write_results(out: Path, name: str, saved: dict, table: str) -> None:
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        _write_text(out / f"{name}.json", json.dumps(saved, indent=2) + "\n")
+        _write_text(out / f"{name}.md", table)
+    except OSError as error:
+        raise CommandError(f"Could not write results to {out}: {error}") from error
+    print(table)
 
 
 def _write_text(path: Path, text: str) -> None:

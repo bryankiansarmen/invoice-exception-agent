@@ -160,3 +160,18 @@ def test_run_searches_the_index(run, dataset, local_models, database_url, capsys
     assert code == 0
     best, *_ = fake.requests[-1].messages[-1].text.splitlines()
     assert json.loads(best) == clause.model_dump()
+
+
+def test_search_score_saves_the_table(dataset, local_models, database_url, tmp_path, capsys):
+    folders = ("--data", str(dataset), "--database", database_url)
+    results = ("--out", str(tmp_path / "results"))
+    assert main(["search-score", *folders, *results]) == 2
+    assert "invoice-agent index" in capsys.readouterr().err
+    assert not (tmp_path / "results").exists()
+
+    assert main(["index", *folders]) == 0
+    assert main(["search-score", *folders, *results]) == 0
+    table = (tmp_path / "results" / "search.md").read_text("utf-8")
+    assert table in capsys.readouterr().out
+    saved = json.loads((tmp_path / "results" / "search.json").read_text("utf-8"))
+    assert len(saved["scores"]) == 10

@@ -32,8 +32,8 @@ def score(answers: list[Answer], predictions: list[Prediction]) -> dict[str, Sco
 
 def to_markdown(scores: dict[str, Scores], seed: int) -> str:
     rows = "\n".join(
-        f"| {_SPLIT_LABELS[split]} | {_cell(s.amount)} | {_cell(s.contract_amount)} "
-        f"| {_cell(s.exception_type)} | {_cell(s.false_alarms)} |"
+        f"| {_SPLIT_LABELS[split]} | {to_cell(s.amount)} | {to_cell(s.contract_amount)} "
+        f"| {to_cell(s.exception_type)} | {to_cell(s.false_alarms)} |"
         for split, s in scores.items()
     )
     held_back = scores["held_back"].amount.total
@@ -83,6 +83,6 @@ def _check_ids(answers: list[Answer], predictions: list[Prediction]) -> None:
         raise ValueError(f"Predictions do not match the answers ({'; '.join(found)}).")
 
 
-def _cell(rate: Rate) -> str:
+def to_cell(rate: Rate) -> str:
     percent = f"{rate.correct / rate.total:.1%}" if rate.total else "n/a"
     return f"{rate.correct}/{rate.total} ({percent})"
