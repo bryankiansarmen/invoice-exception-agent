@@ -54,10 +54,10 @@ def to_markdown(scores: dict[str, Scores], seed: int) -> str:
 
 def _score_split(pairs: list[tuple[Answer, Prediction]]) -> Scores:
     return Scores(
-        amount=_rate(a.payable == p.payable for a, p in pairs),
-        contract_amount=_rate(a.payable == p.payable for a, p in pairs if a.needs_contract),
-        exception_type=_rate(a.exception_type == p.exception_type for a, p in pairs),
-        false_alarms=_rate(
+        amount=to_rate(a.payable == p.payable for a, p in pairs),
+        contract_amount=to_rate(a.payable == p.payable for a, p in pairs if a.needs_contract),
+        exception_type=to_rate(a.exception_type == p.exception_type for a, p in pairs),
+        false_alarms=to_rate(
             p.exception_type is not ExceptionType.CLEAN
             for a, p in pairs
             if a.exception_type is ExceptionType.CLEAN
@@ -65,7 +65,7 @@ def _score_split(pairs: list[tuple[Answer, Prediction]]) -> Scores:
     )
 
 
-def _rate(outcomes: Iterable[bool]) -> Rate:
+def to_rate(outcomes: Iterable[bool]) -> Rate:
     results = list(outcomes)
     return Rate(correct=sum(results), total=len(results))
 
