@@ -19,6 +19,7 @@ from invoice_agent.models import (
     ReceiptLine,
 )
 from invoice_agent.money import VAT_BP, apply_bp, with_tax
+from invoice_agent.pdf import LAYOUTS
 from invoice_agent.terms import (
     PermittedCharge,
     PriceIncrease,
@@ -53,7 +54,6 @@ CASE_MIX = (
     (ExceptionType.ORDER_NUMBER, "wrong", 7),
 )
 
-LAYOUT_COUNT = 3
 LIMITS_BP = (500, 800, 1000)
 CHARGES = ("Freight", "Fuel surcharge", "Special packaging", "Weekend delivery")
 SUPPLIERS = (
@@ -211,7 +211,7 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
     clauses = [*boilerplate(rng.choice((1, 6))), *(to_clause(term) for term in terms)]
     case = Case(
         case_id=case_id,
-        layout=rng.randrange(LAYOUT_COUNT),
+        layout=rng.randrange(LAYOUTS),
         invoice=invoice,
         # Sorted by number, so the position does not show which order is the true one.
         orders=tuple(sorted((order, decoy), key=lambda o: o.number)),
@@ -255,7 +255,7 @@ def _order(
             sku=sku,
             description=description,
             quantity=rng.randint(1, 10) * 100,
-            unit_price=rng.randint(5, 200) * 10_000,
+            unit_price=rng.randint(1, 40) * 10_000,
         )
         for sku, description in products[: rng.randint(1, 3)]
     )
