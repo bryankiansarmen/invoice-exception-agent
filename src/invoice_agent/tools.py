@@ -19,7 +19,7 @@ _TOKEN = re.compile(r"a?\d+(?:\.\d+)*|[a-z]+")
 
 
 def build_server(records: CaseRecords) -> MCPServer:
-    server = MCPServer("invoice-records")
+    server = MCPServer("invoice-records", log_level=None)
     orders = {order.number: order for order in records.orders}
     clauses = {clause.clause_id: clause for clause in records.contract.clauses}
 

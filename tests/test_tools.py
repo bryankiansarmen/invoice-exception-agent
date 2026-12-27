@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 
 import pytest
 from mcp import Client
@@ -108,3 +109,10 @@ def test_no_tool_reveals_the_answer():
         assert not any(result.is_error for result in results)
         for secret in ("exception_type", "payable", "variant", "needs_contract"):
             assert secret not in shown
+
+
+def test_building_a_server_leaves_logging_alone(monkeypatch):
+    # Otherwise every request to the model is logged over the result of the run command.
+    monkeypatch.setattr(logging.root, "handlers", [])
+    build_server(CASE.records)
+    assert logging.root.handlers == []
