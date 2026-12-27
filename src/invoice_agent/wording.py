@@ -25,10 +25,9 @@ TERMS: dict[str, dict[Split, tuple[str, ...]]] = {
             "Price adjustment. Limit: {percent} over the unit price on the order. Period: "
             "{start_us} to {end_us}, first and last day included, judged by the invoice date. "
             "Excess over the limit: not owed.",
-            "The Buyer will not dispute a unit price merely because it is higher than ordered, so "
-            "long as the difference is within {percent_words} of the ordered price and the invoice "
-            "date is on or after {start} and on or before {end}. Only the part of the difference "
-            "within that limit is owed.",
+            "The Buyer accepts a unit price higher than ordered if the invoice date is on or after "
+            "{start} and on or before {end}. It never owes more than the ordered price plus "
+            "{percent_words}, and a price billed above that is cut to it.",
         ),
         "held_back": (
             "For any invoice date in the period that opens on {start_us} and closes at the end of "
