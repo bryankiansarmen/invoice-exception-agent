@@ -1,20 +1,32 @@
 """Recompute an answer from the case and its terms.
 
-This file must not import `generator` or `baseline`. It does its own rounding for the same reason.
+This file must not import `generator` or `baseline`, or call `amend`. It does its own rounding for
+the same reason.
 """
 
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from invoice_agent.models import Case, ExceptionType, PurchaseOrder, Receipt
-from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
+from invoice_agent.terms import (
+    Amendment,
+    PermittedCharge,
+    PriceIncrease,
+    ShortDelivery,
+    TaxExempt,
+    Term,
+)
 
 
-def solve(case: Case, terms: tuple[Term, ...]) -> tuple[ExceptionType, int]:
+def solve(
+    case: Case, terms: tuple[Term, ...], amendments: tuple[Amendment, ...] = ()
+) -> tuple[ExceptionType, int]:
     invoice = case.invoice
     order = _true_order(case)
     received = {line.sku: line.quantity for line in _receipt_for(case, order).lines}
     ordered = {line.sku: line for line in order.lines}
-    active = [t for t in terms if t.start <= invoice.issue_date <= t.end]
+    current = [_as_amended(t, amendments, invoice.issue_date) for t in terms]
+    active = [t for t in current if t.start <= invoice.issue_date <= t.end]
 
     for earlier in case.prior_invoices:
         if earlier.order_number == order.number and earlier.lines == invoice.lines:
@@ -56,6 +68,20 @@ def solve(case: Case, terms: tuple[Term, ...]) -> tuple[ExceptionType, int]:
     if invoice.tax != right_tax or invoice.total != invoice.subtotal + right_tax:
         return ExceptionType.TAX_TOTAL, payable
     return ExceptionType.CLEAN, payable
+
+
+def _as_amended(term: Term, amendments: tuple[Amendment, ...], day: date) -> Term:
+    """Take each value from the newest amendment that sets it and has started by `day`."""
+    values = term.model_dump()
+    for name in values.keys() & {"start", "end", "max_bp", "cap"}:
+        started = [
+            (a.effective, getattr(a, name))
+            for a in amendments
+            if a.target == term.clause_id and a.effective <= day and getattr(a, name) is not None
+        ]
+        if started:
+            values[name] = max(started)[1]
+    return type(term)(**values)
 
 
 def _true_order(case: Case) -> PurchaseOrder:

@@ -149,6 +149,91 @@ TERMS: dict[str, dict[Split, tuple[str, ...]]] = {
     },
 }
 
+# Also uses `number`, `target`, `effective` and `effective_us`.
+AMENDMENTS: dict[str, dict[Split, tuple[str, ...]]] = {
+    "start": {
+        "dev": (
+            "Amendment {number}. For invoices with an invoice date on or after {effective}, the "
+            "first day of the period in clause {target} is changed to {start}. The rest of that "
+            "clause stands.",
+            "By Amendment {number}, clause {target} now begins to apply on {start_us} instead of "
+            "the day first written there. This holds for every invoice date from {effective_us} "
+            "onward. Nothing else in that clause changes.",
+            "Amendment {number} (in force from {effective}, by invoice date): in clause {target}, "
+            "read {start} as the opening day of the period. All other words of the clause remain.",
+        ),
+        "held_back": (
+            "The parties have rescheduled clause {target}. Under Amendment {number}, it opens on "
+            "{start_us}, not on its original day. Invoices bearing an invoice date of "
+            "{effective_us} or later follow this change; the clause is otherwise untouched.",
+            "Amendment {number} moves the beginning of clause {target} to {start}. It governs "
+            "wherever the invoice date is not before {effective}, and it leaves the remainder of "
+            "the clause as it was.",
+        ),
+    },
+    "end": {
+        "dev": (
+            "Amendment {number}. For invoices with an invoice date on or after {effective}, the "
+            "last day of the period in clause {target} is changed to {end}. The rest of that "
+            "clause stands.",
+            "By Amendment {number}, clause {target} now applies up to and including {end_us} "
+            "instead of the last day first written there. This holds for every invoice date from "
+            "{effective_us} onward. Nothing else in that clause changes.",
+            "Amendment {number} (in force from {effective}, by invoice date): in clause {target}, "
+            "read {end} as the closing day of the period. All other words of the clause remain.",
+        ),
+        "held_back": (
+            "The parties have rescheduled clause {target}. Under Amendment {number}, its final day "
+            "is {end_us}, not its original one. Invoices bearing an invoice date of {effective_us} "
+            "or later follow this change; the clause is otherwise untouched.",
+            "Amendment {number} moves the expiry of clause {target} to the end of {end}. It "
+            "governs wherever the invoice date is not before {effective}, and it leaves the "
+            "remainder of the clause as it was.",
+        ),
+    },
+    "max_bp": {
+        "dev": (
+            "Amendment {number}. For invoices with an invoice date on or after {effective}, the "
+            "percentage in clause {target} is changed to {percent}. The rest of that clause "
+            "stands.",
+            "By Amendment {number}, the limit in clause {target} is now {percent_words} instead of "
+            "the figure first written there. This holds for every invoice date from {effective_us} "
+            "onward. Nothing else in that clause changes.",
+            "Amendment {number} (in force from {effective}, by invoice date): in clause {target}, "
+            "read {percent} wherever a percentage appears. All other words of the clause remain.",
+        ),
+        "held_back": (
+            "The parties have revisited clause {target}. Under Amendment {number}, its margin is "
+            "{percent_words}, not the original figure. Invoices bearing an invoice date of "
+            "{effective_us} or later follow this change; the clause is otherwise untouched.",
+            "Amendment {number} resets the threshold of clause {target} at {percent}. It governs "
+            "wherever the invoice date is not before {effective}, and it leaves the remainder of "
+            "the clause as it was.",
+        ),
+    },
+    "cap": {
+        "dev": (
+            "Amendment {number}. For invoices with an invoice date on or after {effective}, the "
+            "maximum amount in clause {target} is changed to {cap} before VAT. The rest of that "
+            "clause stands.",
+            "By Amendment {number}, the cap in clause {target} is now {cap} before VAT instead of "
+            "the sum first written there. This holds for every invoice date from {effective_us} "
+            "onward. Nothing else in that clause changes.",
+            "Amendment {number} (in force from {effective}, by invoice date): in clause {target}, "
+            "read {cap} before VAT wherever a sum of money appears. All other words of the clause "
+            "remain.",
+        ),
+        "held_back": (
+            "The parties have revisited clause {target}. Under Amendment {number}, its ceiling is "
+            "{cap} before VAT, not the original sum. Invoices bearing an invoice date of "
+            "{effective_us} or later follow this change; the clause is otherwise untouched.",
+            "Amendment {number} resets the most that clause {target} allows at {cap} before VAT. "
+            "It governs wherever the invoice date is not before {effective}, and it leaves the "
+            "remainder of the clause as it was.",
+        ),
+    },
+}
+
 # In every contract.
 STANDING: tuple[str, ...] = (
     "Unless another clause of this contract says otherwise, the Buyer owes the unit price in the "
