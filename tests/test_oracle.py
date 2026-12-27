@@ -20,6 +20,6 @@ def test_oracle_applies_an_amendment_from_its_first_day(days_late, lowered):
         effective=case.invoice.issue_date + timedelta(days=days_late),
         max_bp=100,
     )
-    _, payable = solve(case, answer.terms, (amendment,))
+    _, payable = solve(case, answer.terms, (*answer.amendments, amendment))
     assert (payable < answer.payable) == lowered
     assert lowered or payable == answer.payable

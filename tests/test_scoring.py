@@ -19,7 +19,9 @@ def make_answer(case_id, split, exception_type, needs_contract=False):
         payable=100,
         needs_contract=needs_contract,
         clause_id="4.1" if needs_contract else None,
+        amended_by=None,
         terms=(),
+        amendments=(),
     )
 
 

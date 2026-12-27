@@ -4,7 +4,7 @@ from datetime import date
 from enum import StrEnum
 
 from invoice_agent.base import Clause, Record, Split
-from invoice_agent.terms import Term
+from invoice_agent.terms import Amendment, Term
 
 
 class ExceptionType(StrEnum):
@@ -94,7 +94,11 @@ class Answer(Record):
     payable: int
     needs_contract: bool
     clause_id: str | None
+    # The amendment in effect on that clause, if there is one.
+    amended_by: str | None
+    # As first written, before any amendment.
     terms: tuple[Term, ...]
+    amendments: tuple[Amendment, ...]
 
 
 class Prediction(Record):

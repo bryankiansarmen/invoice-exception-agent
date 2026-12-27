@@ -5,7 +5,7 @@ from oracle import solve
 
 from invoice_agent.generator import generate
 from invoice_agent.models import ExceptionType
-from invoice_agent.terms import to_clause
+from invoice_agent.terms import amend, amendment_clause, to_clause
 from invoice_agent.wording import STANDING
 
 CASES = generate(seed=7)
@@ -14,7 +14,10 @@ CASES = generate(seed=7)
 @pytest.mark.parametrize("seed", [1, 7, 2026])
 def test_answers_match_an_independent_calculation(seed):
     for case, answer in generate(seed):
-        assert solve(case, answer.terms) == (answer.exception_type, answer.payable), answer
+        assert solve(case, answer.terms, answer.amendments) == (
+            answer.exception_type,
+            answer.payable,
+        ), answer
 
 
 def test_same_seed_same_data_and_new_seed_new_data():
@@ -45,12 +48,66 @@ def test_clause_is_named_exactly_when_the_contract_matters():
             assert answer.clause_id in {c.clause_id for c in case.contract.clauses}
 
 
-def test_contract_states_every_term_once_and_clause_ids_are_unique():
+def test_contract_states_every_term_and_amendment_in_its_own_split():
     for case, answer in CASES:
-        ids = [c.clause_id for c in case.contract.clauses]
-        assert len(ids) == len(set(ids)) == len(STANDING) + len(answer.terms)
         for term in answer.terms:
             assert to_clause(term, answer.split) in case.contract.clauses
+        for amendment in answer.amendments:
+            assert amendment_clause(amendment, answer.split) in case.contract.clauses
+        assert set(STANDING) <= {c.text for c in case.contract.clauses}
+
+
+def test_contracts_are_long_and_in_number_order():
+    for case, _ in CASES:
+        ids = [c.clause_id for c in case.contract.clauses]
+        assert 40 <= len(ids) == len(set(ids)) <= 60
+        amendments = [i for i in ids if i.startswith("A")]
+        main = [i for i in ids if not i.startswith("A")]
+        assert ids == main + amendments
+        assert main == sorted(main, key=lambda i: tuple(map(int, i.split("."))))
+        assert amendments == [f"A{n}.1" for n in range(1, len(amendments) + 1)]
+
+
+def test_amendments_are_numbered_in_the_order_they_take_effect():
+    for _, answer in CASES:
+        days = [a.effective for a in answer.amendments]
+        assert days == sorted(days)
+
+
+def test_amended_cases_are_in_both_splits():
+    amended = [a for _, a in CASES if a.amended_by]
+    assert Counter(a.split for a in amended) == {"dev": 14, "held_back": 7}
+
+
+@pytest.mark.parametrize("seed", [1, 7, 2026])
+def test_ignoring_the_deciding_amendment_gives_a_wrong_amount(seed):
+    for case, answer in generate(seed):
+        if answer.amended_by:
+            rest = tuple(a for a in answer.amendments if a.clause_id != answer.amended_by)
+            assert solve(case, answer.terms, rest)[1] != answer.payable, answer
+
+
+@pytest.mark.parametrize("seed", [1, 7, 2026])
+def test_the_deciding_amendment_starts_while_its_clause_is_still_open(seed):
+    for case, answer in generate(seed):
+        if answer.amended_by:
+            (amendment,) = [a for a in answer.amendments if a.clause_id == answer.amended_by]
+            (first,) = [t for t in answer.terms if t.clause_id == answer.clause_id]
+            assert amendment.target == answer.clause_id
+            now = amend(first, answer.amendments, case.invoice.issue_date)
+            assert amendment.effective <= min(first.end, now.end, case.invoice.issue_date)
+
+
+@pytest.mark.parametrize("seed", [1, 7, 2026])
+def test_other_amendments_do_not_matter(seed):
+    for case, answer in generate(seed):
+        named = tuple(a for a in answer.amendments if a.clause_id == answer.amended_by)
+        assert solve(case, answer.terms, named) == (answer.exception_type, answer.payable)
+        others = [a for a in answer.amendments if a not in named]
+        assert len(others) in (2, 3)
+        assert len({a.effective > case.invoice.issue_date for a in others}) == 2
+        assert {a.target for a in answer.amendments} <= {t.clause_id for t in answer.terms}
+        assert answer.clause_id not in {a.target for a in others}
 
 
 def test_within_variants_are_payable_as_billed():
@@ -91,14 +148,19 @@ def test_every_contract_has_terms_that_do_not_decide_the_case():
 def test_only_the_named_clause_affects_the_answer(seed):
     for case, answer in generate(seed):
         named = tuple(t for t in answer.terms if t.clause_id == answer.clause_id)
-        assert solve(case, named) == (answer.exception_type, answer.payable), answer
+        assert solve(case, named, answer.amendments) == (answer.exception_type, answer.payable), (
+            answer
+        )
 
 
 def test_clause_numbers_do_not_show_which_clauses_are_terms():
     term_sections, other_sections = set(), set()
     for case, answer in CASES:
         term_ids = {t.clause_id for t in answer.terms}
+        amendment_ids = {a.clause_id for a in answer.amendments}
         for clause in case.contract.clauses:
+            if clause.clause_id in amendment_ids:
+                continue
             sections = term_sections if clause.clause_id in term_ids else other_sections
             sections.add(clause.clause_id.split(".")[0])
     assert term_sections == other_sections
@@ -134,6 +196,7 @@ def test_some_deciding_clauses_replaced_an_earlier_version():
 def _used_and_limit(case, answer):
     """How far the invoice departs from the order, and the limit, both scaled by 10,000."""
     (term,) = [t for t in answer.terms if t.clause_id == answer.clause_id]
+    term = amend(term, answer.amendments, case.invoice.issue_date)
     if answer.exception_type is ExceptionType.CHARGE:
         return case.invoice.charges[0].amount, term.cap
     skus = {line.sku for line in case.invoice.lines}
