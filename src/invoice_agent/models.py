@@ -2,8 +2,10 @@
 
 from datetime import date
 from enum import StrEnum
+from typing import Literal
 
 from invoice_agent.base import Clause, Record
+from invoice_agent.terms import Term
 
 
 class ExceptionType(StrEnum):
@@ -83,3 +85,14 @@ class Case(Record):
     receipts: tuple[Receipt, ...]
     contract: Contract
     prior_invoices: tuple[Invoice, ...]
+
+
+class Answer(Record):
+    case_id: str
+    split: Literal["dev", "held_back"]
+    variant: str
+    exception_type: ExceptionType
+    payable: int
+    needs_contract: bool
+    clause_id: str | None
+    terms: tuple[Term, ...]
