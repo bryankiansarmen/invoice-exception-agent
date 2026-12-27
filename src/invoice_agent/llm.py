@@ -1,0 +1,91 @@
+"""What the program sends to a language model and gets back, whichever provider is used."""
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from pydantic import ConfigDict, ValidationError
+
+from invoice_agent.base import Record
+
+
+class ModelError(Exception):
+    """The model could not be used. The message is written for the user."""
+
+
+class _Saved(Record):
+    # A PDF is not valid UTF-8, which is how bytes are written to JSON by default.
+    model_config = ConfigDict(ser_json_bytes="base64", val_json_bytes="base64")
+
+
+class ToolSpec(_Saved):
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+class ToolCall(_Saved):
+    id: str | None
+    name: str
+    arguments: dict[str, Any]
+
+
+class Message(_Saved):
+    role: Literal["user", "model", "tool"]
+    text: str = ""
+    pdf: bytes | None = None
+    tool_calls: tuple[ToolCall, ...] = ()
+    # The call that a tool message replies to.
+    answers: ToolCall | None = None
+    # The provider's own copy of a model message. It has to go back unchanged.
+    raw: dict[str, Any] | None = None
+
+
+class Request(_Saved):
+    system: str
+    messages: tuple[Message, ...]
+    tools: tuple[ToolSpec, ...] = ()
+    output_schema: dict[str, Any] | None = None
+    thinking: Literal["minimal", "medium"] = "minimal"
+
+
+class Reply(_Saved):
+    message: Message
+    input_tokens: int
+    output_tokens: int
+
+
+class Model(Protocol):
+    name: str
+
+    def generate(self, request: Request) -> Reply: ...
+
+
+class SavedReplies:
+    """A model that keeps every reply on disk, so the same request is only sent once."""
+
+    def __init__(self, model: Model, folder: Path):
+        self.name = model.name
+        self._model = model
+        self._folder = folder
+
+    def generate(self, request: Request) -> Reply:
+        path = self._folder / f"{self._key(request)}.json"
+        try:
+            return Reply.model_validate_json(path.read_bytes())
+        except (OSError, ValidationError):
+            pass  # Never saved, or damaged. Either way, ask.
+        reply = self._model.generate(request)
+        try:
+            self._folder.mkdir(parents=True, exist_ok=True)
+            unfinished = path.with_suffix(".tmp")
+            unfinished.write_text(reply.model_dump_json(), encoding="utf-8", newline="\n")
+            unfinished.replace(path)
+        except OSError as error:
+            raise ModelError(f"Could not save a reply in {self._folder}: {error}") from error
+        return reply
+
+    def _key(self, request: Request) -> str:
+        content = [self.name, json.loads(request.model_dump_json())]
+        return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()

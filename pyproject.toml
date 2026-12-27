@@ -5,17 +5,22 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "invoice-exception-agent"
 version = "0.1.0"
-description = "Labelled synthetic invoice cases and a rules-only baseline for an invoice exception agent"
+description = "An agent that checks invoices against orders and contracts, with labelled synthetic cases"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "google-genai==3.12.0",
+    "httpx==0.29.0",
+    "httpx2==2.18.2",
+    "langgraph==1.3.6",
+    "mcp==2.4.1",
     "pydantic==2.14.4",
+    "pypdf==7.4.2",
     "reportlab==5.2.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pypdf==7.4.2",
     "pytest==9.2.0",
     "ruff==0.17.8",
 ]
