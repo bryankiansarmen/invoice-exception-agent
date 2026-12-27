@@ -172,3 +172,16 @@ def test_only_the_attempt_that_succeeded_is_timed(monkeypatch):
         server.server_close()
     assert len(attempts) == 2 and reply.message.text == "ok"
     assert 0.2 <= reply.seconds < 0.9 < whole
+
+
+def test_a_request_that_never_ends_is_explained():
+    with pytest.raises(ModelError, match="Could not reach Gemini"):
+        _generate(httpx.ReadTimeout("timed out"), Request(system="s", messages=(ASK,)))
+
+
+def test_requests_have_a_time_limit(monkeypatch):
+    made = {}
+    monkeypatch.setattr(gemini.genai, "Client", lambda **options: made.update(options))
+    GeminiModel("gemini-test", "key")
+    assert made["http_options"].timeout == 120_000  # milliseconds
+    assert made["http_options"].retry_options.attempts == 3

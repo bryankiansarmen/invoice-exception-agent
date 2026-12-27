@@ -3,7 +3,7 @@ import json
 import pytest
 from fakes import FakeModel, says
 
-from invoice_agent.llm import Message, ModelError, Request, SavedReplies
+from invoice_agent.llm import Message, ModelError, PacedModel, Request, SavedReplies
 
 REQUEST = Request(
     system="Copy the invoice.",
@@ -72,3 +72,38 @@ def test_a_reply_saved_before_times_were_kept_still_loads(tmp_path):
     file.write_text(json.dumps(content), encoding="utf-8")
     assert SavedReplies(fake, tmp_path).generate(REQUEST).seconds == 0
     assert len(fake.requests) == 1
+
+
+class FakeClock:
+    """Time that passes only when a test moves it, or when something sleeps."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def test_requests_are_spaced_out():
+    clock = FakeClock()
+    paced = PacedModel(FakeModel([says("a"), says("b"), says("c")]), 4.5, clock, clock.sleep)
+    paced.generate(REQUEST)
+    clock.now = 1.0
+    paced.generate(REQUEST)
+    assert clock.sleeps == [3.5]
+    clock.now += 10
+    assert paced.generate(REQUEST).message.text == "c"
+    assert clock.sleeps == [3.5]
+
+
+def test_a_saved_reply_does_not_wait(tmp_path):
+    clock = FakeClock()
+    paced = PacedModel(FakeModel([says("one")]), 4.5, clock, clock.sleep)
+    saved = SavedReplies(paced, tmp_path)
+    assert saved.generate(REQUEST) == saved.generate(REQUEST) == says("one")
+    assert clock.sleeps == []
