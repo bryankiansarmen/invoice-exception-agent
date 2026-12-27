@@ -1,0 +1,32 @@
+services:
+  db:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      # Synthetic data on a port that only this computer can reach.
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -h 127.0.0.1"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # No health check: the image has no shell to run one.
+  phoenix:
+    image: arizephoenix/phoenix:version-23.3.0
+    environment:
+      # Sign-in is on by default and would refuse every trace.
+      PHOENIX_ENABLE_AUTH: "false"
+      PHOENIX_TELEMETRY_ENABLED: "false"
+      PHOENIX_WORKING_DIR: /data
+    ports:
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix:/data
+
+volumes:
+  db:
+  phoenix:
