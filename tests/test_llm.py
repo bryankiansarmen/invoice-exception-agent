@@ -1,0 +1,61 @@
+import pytest
+from fakes import FakeModel, says
+
+from invoice_agent.llm import Message, ModelError, Request, SavedReplies
+
+REQUEST = Request(
+    system="Copy the invoice.",
+    messages=(Message(role="user", text="Here it is.", pdf=b"%PDF\xff\xfe"),),
+)
+
+
+def test_the_same_request_is_sent_once(tmp_path):
+    fake = FakeModel([says("hello")])
+    for _ in range(2):  # a new wrapper each time, as in a new process
+        assert SavedReplies(fake, tmp_path).generate(REQUEST) == says("hello")
+    assert len(fake.requests) == 1
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"system": "Something else."},
+        {"thinking": "medium"},
+        {"messages": (Message(role="user", text="Here it is.", pdf=b"%PDF\xff\xfd"),)},
+    ],
+)
+def test_a_changed_request_is_sent_again(tmp_path, changes):
+    fake = FakeModel([says("one"), says("two")])
+    saved = SavedReplies(fake, tmp_path)
+    saved.generate(REQUEST)
+    assert saved.generate(REQUEST.model_copy(update=changes)).message.text == "two"
+
+
+def test_another_model_does_not_get_this_models_replies(tmp_path):
+    SavedReplies(FakeModel([says("one")]), tmp_path).generate(REQUEST)
+    other = FakeModel([says("two")])
+    other.name = "other"
+    assert SavedReplies(other, tmp_path).generate(REQUEST).message.text == "two"
+
+
+def test_a_damaged_reply_is_asked_for_again(tmp_path):
+    fake = FakeModel([says("one"), says("two")])
+    SavedReplies(fake, tmp_path).generate(REQUEST)
+    (file,) = tmp_path.iterdir()
+    file.write_text(file.read_text(encoding="utf-8")[:20], encoding="utf-8")
+    for _ in range(2):
+        assert SavedReplies(fake, tmp_path).generate(REQUEST).message.text == "two"
+
+
+def test_a_failure_is_not_saved(tmp_path):
+    fake = FakeModel([ModelError("No quota."), says("one")])
+    saved = SavedReplies(fake, tmp_path / "replies")
+    with pytest.raises(ModelError):
+        saved.generate(REQUEST)
+    assert saved.generate(REQUEST).message.text == "one"
+
+
+def test_a_folder_that_cannot_be_used_is_explained(tmp_path):
+    (tmp_path / "file").write_text("a file")
+    with pytest.raises(ModelError, match="Could not save"):
+        SavedReplies(FakeModel([says("one")]), tmp_path / "file").generate(REQUEST)

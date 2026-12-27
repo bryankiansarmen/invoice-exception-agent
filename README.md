@@ -4,8 +4,8 @@ This project will check supplier invoices against orders, goods receipts and con
 does not match, an AI agent will investigate and propose the correct amount, with the contract clause
 it relied on. A person will approve each exception before anything is posted.
 
-**Current stage: 2 of 4, in progress.** The agent is not built yet. This repository has a generator
-for labelled test cases with long contracts, and a rules-only baseline for the agent to beat.
+**Current stage: 2 of 4, in progress.** The agent can take one case from its PDF to a proposed amount.
+It has not been scored on the full set of cases yet, and there is no approval step.
 
 ## Baseline result
 
@@ -19,6 +19,44 @@ for labelled test cases with long contracts, and a rules-only baseline for the a
 The baseline does not read contracts. It pays the order price for the quantity received, adds 12% VAT,
 and pays no extra charges. It is usually right about what kind of mismatch it sees, but usually wrong
 about the amount when a contract clause decides it. That gap is what the agent has to close.
+
+## Running the agent on one case
+
+```
+> invoice-agent run case-001
+charge Fuel surcharge   billed PHP 4,575.00   allowed PHP 4,400.00
+Clause 6.3, as changed by Amendment 2
+Proposed total: PHP 4,843,328.00
+Model calls: 7 (16,559 tokens in, 1,783 out)
+```
+
+1. A Gemini model copies the fields from the invoice PDF. The program checks the date, amounts, item
+   codes and quantities against the text of the PDF.
+2. The program compares the invoice with the order, the receipt and earlier invoices. A clean invoice
+   stops here.
+3. If something does not match, the model searches the contract with read-only tools and names a clause.
+   The program checks that the clause, dates and limit it gives are in the contract. It also checks
+   that no amendment to that clause was missed.
+4. The program calculates the amount. The model never does arithmetic.
+
+If a check fails, or the model has no usable answer after 8 replies, the case goes to a person.
+
+### First check on ten cases
+
+I chose ten development cases before running any of them, and compared the amount, exception type,
+clause and amendment with the answers.
+
+| Run | All four correct | Model calls |
+| --- | --- | --- |
+| First | 8/10 | 58 |
+| After one prompt change | 10/10 | 45 |
+| After stricter checks from a code review | 10/10 | 50 |
+
+Both misses were cases that no clause covers. The model kept searching until it ran out of replies, so
+they went to a person with no amount proposed. The prompt now tells it when to stop searching.
+
+This is a check that the agent works, not a score. The prompt was changed after seeing these cases.
+The next step is to score the agent on all 120 cases.
 
 ## The data
 
@@ -54,6 +92,14 @@ folder. The same seed always produces the same cases.
 
 ## Known limits
 
+- An invoice with a tax exemption in its contract can look clean, so the agent does not read the
+  contract and misses it.
+- The agent uses one contract clause per case.
+- Contract search matches words, not meaning.
+- The checks prove that a clause says what the agent claims, not that it is the right clause. A person
+  still has to judge that.
+- An invoice that lists the same item twice goes to a person, and so does a clause with two amendments
+  in effect.
 - These scores do not show accuracy on real invoices.
 - 40 held-back cases is a small sample, so a few cases can move a percentage a lot.
 - Each case has at most one planted error. Real invoices can have several.
@@ -81,4 +127,16 @@ invoice-agent baseline    # scores them and writes results/
 pytest
 ```
 
+To run the agent, create a Gemini API key in Google AI Studio, in a project with billing turned off, and
+put it in the `GEMINI_API_KEY` environment variable. Then:
+
+```
+invoice-agent run case-001
+```
+
+Google may use free-tier requests to improve its products, so send only synthetic data. Replies are
+saved in `.replies/`, and running the same case again uses them instead of sending new requests. The
+tests use no key and no network.
+
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
+`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`) and `--replies`.

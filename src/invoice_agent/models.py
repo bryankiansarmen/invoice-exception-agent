@@ -76,6 +76,15 @@ class Contract(Record):
     clauses: tuple[Clause, ...]
 
 
+class CaseRecords(Record):
+    """What the buyer has on file. It leaves out the invoice, which has to be read from the PDF."""
+
+    orders: tuple[PurchaseOrder, ...]
+    receipts: tuple[Receipt, ...]
+    contract: Contract
+    prior_invoices: tuple[Invoice, ...]
+
+
 class Case(Record):
     case_id: str
     layout: int
@@ -84,6 +93,15 @@ class Case(Record):
     receipts: tuple[Receipt, ...]
     contract: Contract
     prior_invoices: tuple[Invoice, ...]
+
+    @property
+    def records(self) -> CaseRecords:
+        return CaseRecords(
+            orders=self.orders,
+            receipts=self.receipts,
+            contract=self.contract,
+            prior_invoices=self.prior_invoices,
+        )
 
 
 class Answer(Record):
