@@ -30,9 +30,9 @@ is owed, then call submit_finding. Never calculate amounts: a program does that 
 - Search the contract for the kind of mismatch you see. Search more than once, with different words.
 - Several clauses can look alike. Pick the one that covers this mismatch on the invoice date. If none
   covers that date, cite the one that would have applied and give its real dates.
-- Amendments change earlier clauses. Search for the number of the clause you picked. An amendment counts
-  only if it took effect on or before the invoice date.
-- Give the dates and limit as they stand after that amendment. Copy the limit as it is written.
+- Amendments change earlier clauses. Search for the number of the clause you picked, and list every
+  amendment that names it. An amendment counts only if it took effect on or before the invoice date.
+- Give the dates and limit as they stand on the invoice date. Copy the limit as it is written.
 - Many contracts have no clause for a mismatch. If three searches with different words find none, stop
   searching and submit null for the clause. You have {MAX_MODEL_CALLS} replies in total, and the last one must be
   submit_finding.
@@ -42,6 +42,12 @@ _CALL_A_TOOL = "Reply with a tool call. When you know the clause, call submit_fi
 _SUBMIT = "submit_finding"
 _PERCENT = re.compile(r"(\d+)(?:\.(\d{1,2}))?\s*(?:%|per ?cent\b)", re.IGNORECASE)
 _PHP = re.compile(r"PHP\s*[\d,]*\d(?:\.\d{2})?")
+_KINDS = {
+    "unit_price": "price_increase",
+    "quantity": "short_delivery",
+    "charge": "permitted_charge",
+    "total": "tax_exempt",
+}
 
 
 class Finding(Record):
@@ -59,12 +65,20 @@ class Investigation(Record):
     replies: tuple[Reply, ...]
 
 
+class _CitedAmendment(Record):
+    amendment_id: str = Field(description='Such as "A2.1".')
+    effective: date = Field(
+        description="The first invoice date the amendment applies to, as YYYY-MM-DD. This is not "
+        "a new start or end date that it gives the clause."
+    )
+
+
 class _Submission(Record):
     clause_id: str | None = Field(
         None, description='The clause that decides, such as "6.3". Null if no clause applies.'
     )
-    amendment_id: str | None = Field(
-        None, description='The amendment in effect on that clause, such as "A2.1". Null if none.'
+    amendments: tuple[_CitedAmendment, ...] = Field(
+        (), description="Every amendment that names that clause, even if it is not in effect yet."
     )
     kind: Literal["price_increase", "permitted_charge", "short_delivery", "tax_exempt"] | None = (
         Field(None, description="What the clause allows.")
@@ -208,11 +222,13 @@ def _to_finding(
             reason=submitted.reason,
         )
     term = _to_term(submitted)
-    _check_evidence(submitted, term, records.contract.clauses)
+    _check_kind(term, invoice, match)
+    amended_by = _check_evidence(submitted, term, records.contract.clauses, invoice.issue_date)
+    _check_subject(term, invoice, records.contract.clauses)
     return Finding(
         settlement=settle(invoice, match, term),
         clause_id=submitted.clause_id,
-        amended_by=submitted.amendment_id,
+        amended_by=amended_by,
         reason=submitted.reason,
     )
 
@@ -221,7 +237,7 @@ def _to_term(submitted: _Submission) -> Term:
     if submitted.clause_id.startswith("A"):
         raise _Mistake(
             f"{submitted.clause_id} is an amendment. Give the clause it changes as clause_id, "
-            "and the amendment as amendment_id."
+            "and list the amendment in amendments."
         )
     for name in ("kind", "start", "end"):
         if getattr(submitted, name) is None:
@@ -267,36 +283,81 @@ def _amount(limit: str | None) -> int:
         ) from error
 
 
-def _check_evidence(submitted: _Submission, term: Term, clauses: tuple[Clause, ...]) -> None:
+def _check_evidence(
+    submitted: _Submission, term: Term, clauses: tuple[Clause, ...], issued: date
+) -> str | None:
+    """Check the finding against the contract, and return the amendment in effect, if any."""
     texts = {clause.clause_id: clause.text for clause in clauses}
-    cited = [submitted.clause_id]
-    cited += [submitted.amendment_id] if submitted.amendment_id else []
-    for clause_id in cited:
+    listed = [amendment.amendment_id for amendment in submitted.amendments]
+    for clause_id in (submitted.clause_id, *listed):
         if clause_id not in texts:
             raise _Unsupported(f"The agent cited clause {clause_id}, which does not exist.")
 
-    if submitted.amendment_id:
-        amendment = texts[submitted.amendment_id]
-        # Not part of a longer number, and not a percentage.
-        number = rf"(?<![\w.]){re.escape(submitted.clause_id)}(?![\w%]|\.\d)"
-        if not submitted.amendment_id.startswith("A") or not re.search(number, amendment):
+    # Not part of a longer number, and not a percentage.
+    number = rf"(?<![\w.]){re.escape(submitted.clause_id)}(?![\w%]|\.\d)"
+    changing = [i for i, text in texts.items() if i.startswith("A") and re.search(number, text)]
+    for amendment in submitted.amendments:
+        if amendment.amendment_id not in changing:
             raise _Unsupported(
-                f"The agent cited {submitted.amendment_id}, which does not change "
+                f"The agent cited {amendment.amendment_id}, which does not change "
                 f"clause {submitted.clause_id}."
             )
+        if not _has_date(amendment.effective, texts[amendment.amendment_id]):
+            raise _Unsupported(
+                f"The agent cited {amendment.amendment_id}, which does not state "
+                f"{_day_first(amendment.effective)}."
+            )
+    if missed := [clause_id for clause_id in changing if clause_id not in listed]:
+        raise _Mistake(
+            f"Clause {submitted.clause_id} is also named in {', '.join(missed)}. Read it, list it "
+            "in amendments, and give the dates and limit as they stand on the invoice date."
+        )
 
+    in_effect = {a.amendment_id for a in submitted.amendments if a.effective <= issued}
+    if len(in_effect) > 1:
+        raise _Unsupported(
+            f"Clause {submitted.clause_id} has more than one amendment in effect: "
+            f"{', '.join(sorted(in_effect))}."
+        )
+    cited = [submitted.clause_id, *in_effect]
     source = " ".join(texts[clause_id] for clause_id in cited)
     for value, stated in _stated(term, submitted, source).items():
         if not stated:
             raise _Unsupported(
                 f"The agent cited clause {' and '.join(cited)}, which does not state {value}."
             )
-    if submitted.amendment_id and not any(
-        _stated(term, submitted, texts[submitted.amendment_id]).values()
-    ):
-        raise _Unsupported(
-            f"The agent cited {submitted.amendment_id}, but its change was not applied."
+    for clause_id in in_effect:
+        if not any(_stated(term, submitted, texts[clause_id]).values()):
+            raise _Unsupported(f"The agent cited {clause_id}, but its change was not applied.")
+    return next(iter(in_effect), None)
+
+
+def _check_kind(term: Term, invoice: Invoice, match: Match) -> None:
+    """Whether this kind of clause can explain what is wrong with this invoice."""
+    differences = settle(invoice, match).differences
+    # Only an exemption can change an invoice that shows no difference from the order.
+    kinds = {_KINDS[d.label.split()[0]] for d in differences} or {"tax_exempt"}
+    if term.kind not in kinds:
+        raise _Mistake(
+            f"A {term.kind} clause does not deal with this mismatch. "
+            f"Look for {' or '.join(sorted(kinds))}, or submit null for the clause."
         )
+
+
+def _check_subject(term: Term, invoice: Invoice, clauses: tuple[Clause, ...]) -> None:
+    """Whether the clause is about VAT, or names the whole charge, if that is what was found."""
+    text = next(clause.text for clause in clauses if clause.clause_id == term.clause_id)
+    # Clauses about charges also mention VAT, but they give an amount.
+    if term.kind == "tax_exempt" and ("VAT" not in text or _PHP.search(text)):
+        raise _Unsupported(
+            f"The agent cited clause {term.clause_id}, which does not state an exemption from VAT."
+        )
+    if isinstance(term, PermittedCharge):
+        given = term.description.casefold()
+        for charge in invoice.charges:
+            billed = charge.description.casefold()
+            if given != billed and given in billed and billed in text.casefold():
+                raise _Mistake(f'Give the full name of the charge: "{charge.description}".')
 
 
 def _stated(term: Term, submitted: _Submission, text: str) -> dict[str, bool]:

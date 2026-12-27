@@ -1,5 +1,7 @@
 """Compare an invoice with the buyer's records, and calculate what is owed."""
 
+from collections import Counter
+
 from invoice_agent.base import Record
 from invoice_agent.models import (
     CaseRecords,
@@ -47,7 +49,7 @@ def match_invoice(invoice: Invoice, records: CaseRecords) -> Match:
         return Match(exception_type=ExceptionType.ORDER_NUMBER, order=None, received={})
     received = _received(records, order)
     if any(
-        earlier.order_number == order.number and earlier.lines == invoice.lines
+        earlier.order_number == order.number and _goods(earlier) == _goods(invoice)
         for earlier in records.prior_invoices
     ):
         exception_type = ExceptionType.DUPLICATE
@@ -166,6 +168,11 @@ def _find_order(invoice: Invoice, records: CaseRecords) -> PurchaseOrder | None:
 
 def _skus(lines: tuple[OrderLine, ...] | tuple[InvoiceLine, ...]) -> set[str]:
     return {line.sku for line in lines}
+
+
+def _goods(invoice: Invoice) -> Counter[tuple[str, int, int]]:
+    """What was billed, without the wording or the order of the lines."""
+    return Counter((line.sku, line.quantity, line.unit_price) for line in invoice.lines)
 
 
 def _received(records: CaseRecords, order: PurchaseOrder) -> dict[str, int]:

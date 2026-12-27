@@ -66,7 +66,8 @@ def test_a_finding_without_evidence_needs_a_person():
     bad = call(
         "submit_finding",
         clause_id="99.9",
-        kind="tax_exempt",
+        kind="short_delivery",
+        limit="5%",
         start="2026-01-01",
         end="2026-12-31",
         reason="x",
@@ -128,3 +129,16 @@ def test_other_results_as_text():
     assert to_text(clean) == f"Clean match. Total: PHP 1,150.00\n{CALLS}"
     person = _result(status="needs_person", settlement=None, reason="No order fits.")
     assert to_text(person) == f"Needs a person: No order fits.\n{CALLS}"
+
+
+def test_an_item_listed_twice_needs_a_person():
+    # Each line would be compared with everything received, and paid twice.
+    case, _ = _find("plain")
+    invoice = case.invoice
+    lines = invoice.lines * 2
+    subtotal, tax = invoice.subtotal * 2, invoice.tax * 2
+    changes = {"lines": lines, "subtotal": subtotal, "tax": tax, "total": subtotal + tax}
+    case = case.model_copy(update={"invoice": invoice.model_copy(update=changes)})
+    result, _ = _run(case, says(printed(case.invoice)))
+    assert result.status == "needs_person" and result.settlement is None
+    assert invoice.lines[0].sku in result.reason and result.model_calls == 1

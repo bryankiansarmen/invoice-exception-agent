@@ -1,6 +1,7 @@
 """Take one case from its invoice PDF to a proposed payment."""
 
 import asyncio
+from collections import Counter
 from typing import Literal
 
 from invoice_agent.agent import investigate
@@ -35,6 +36,11 @@ def run_case(case_id: str, records: CaseRecords, pdf: bytes, model: Model) -> Re
 
     match = match_invoice(invoice, records)
     known = {"case_id": case_id, "exception_type": match.exception_type}
+    repeated = [sku for sku, n in Counter(line.sku for line in invoice.lines).items() if n > 1]
+    if repeated:
+        # Each line is compared with everything received, so the goods could be paid twice.
+        reason = f"The invoice lists {', '.join(repeated)} more than once."
+        return Result(**known, status="needs_person", reason=reason, **_usage((reply,)))
     if match.exception_type is ExceptionType.CLEAN:
         return Result(
             **known, status="clean", settlement=settle(invoice, match), **_usage((reply,))

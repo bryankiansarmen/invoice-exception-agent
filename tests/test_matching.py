@@ -154,3 +154,16 @@ def test_a_duplicate_owes_nothing():
     settled = settle(case.invoice, match_invoice(case.invoice, case.records))
     assert settled.payable == 0
     assert [d.label for d in settled.differences] == ["total"]
+
+
+def _reworded(line):
+    return line.model_copy(update={"description": line.description.lower() + "."})
+
+
+def test_a_duplicate_is_found_whatever_its_wording_or_line_order():
+    for case, answer in CASES:
+        if answer.exception_type is ExceptionType.DUPLICATE:
+            lines = tuple(_reworded(line) for line in reversed(case.invoice.lines))
+            invoice = case.invoice.model_copy(update={"lines": lines})
+            found = match_invoice(invoice, case.records).exception_type
+            assert found is ExceptionType.DUPLICATE, case.case_id

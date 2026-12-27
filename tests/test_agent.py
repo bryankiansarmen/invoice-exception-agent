@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import timedelta
 
 import pytest
 from fakes import FakeModel, call, calls, says
@@ -37,7 +38,11 @@ def _right(answer=ANSWER, case=CASE, **changes):
         limit = format_php(term.cap)
     submission = {
         "clause_id": term.clause_id,
-        "amendment_id": answer.amended_by,
+        "amendments": [
+            {"amendment_id": a.clause_id, "effective": a.effective.isoformat()}
+            for a in answer.amendments
+            if a.target == term.clause_id
+        ],
         "kind": term.kind,
         "start": term.start.isoformat(),
         "end": term.end.isoformat(),
@@ -46,6 +51,10 @@ def _right(answer=ANSWER, case=CASE, **changes):
         "reason": "This clause covers it.",
     }
     return call("submit_finding", **submission | changes)
+
+
+def _amendments(clause_id, effective="2026-01-01"):
+    return {"amendments": [{"amendment_id": clause_id, "effective": effective}]}
 
 
 def _last_messages(fake, count=1):
@@ -110,7 +119,8 @@ def test_no_clause_uses_the_order():
     ("changes", "expected"),
     [
         ({"clause_id": "99.9"}, "clause 99.9, which does not exist"),
-        ({"amendment_id": "A9.9"}, "clause A9.9, which does not exist"),
+        (_amendments("A9.9"), "clause A9.9, which does not exist"),
+        (_amendments(ANSWER.amended_by, "2031-01-01"), "does not state 1 January 2031"),
         ({"limit": "PHP 1.23"}, "does not state PHP 1.23"),
         ({"end": "2031-01-01"}, "does not state 1 January 2031"),
         ({"charge": "Insurance"}, "does not state Insurance"),
@@ -123,7 +133,7 @@ def test_a_claim_without_evidence_goes_to_a_person(changes, expected):
 
 def test_an_amendment_of_another_clause_goes_to_a_person():
     other = next(a for a in ANSWER.amendments if a.target != ANSWER.clause_id)
-    result, _ = _investigate([_right(amendment_id=other.clause_id)])
+    result, _ = _investigate([_right(**_amendments(other.clause_id))])
     assert f"{other.clause_id}, which does not change" in result.problem
 
 
@@ -167,6 +177,8 @@ def test_a_percentage_is_compared_as_a_whole(stated, accepted):
         (_right(limit="8%"), "limit"),
         (_right(charge=None), "charge"),
         (_right(clause_id="A2.1"), "is an amendment"),
+        (_right(amendments=[]), ANSWER.amended_by),
+        (_right(kind="tax_exempt", limit=None, charge=None), "tax_exempt"),
     ],
 )
 def test_the_model_can_correct_a_mistake(mistake, expected):
@@ -211,3 +223,103 @@ def test_the_agent_stops_after_eight_steps():
     result, fake = _investigate([call("search_contract", query="freight")] * 20)
     assert result.finding is None and "8 steps" in result.problem
     assert len(fake.requests) == len(result.replies) == MAX_MODEL_CALLS == 8
+
+
+def test_an_amendment_that_was_missed_is_pointed_out_in_every_case():
+    for case, answer in CASES:
+        if answer.amended_by:
+            result, fake = _investigate(
+                [_right(answer, case, amendments=[]), _right(answer, case)], case
+            )
+            (message,) = _last_messages(fake)
+            assert answer.amended_by in message.text
+            assert result.finding.settlement.payable == answer.payable
+
+
+PRICED = next(c for c, a in CASES if a.exception_type is ExceptionType.UNIT_PRICE)
+ISSUED = PRICED.invoice.issue_date
+WRITTEN = "Prices may rise by 4% from 1 January 2020 through December 31, 2030."
+
+
+def _price_finding(amendments, limit="4%", clauses=(), **changes):
+    contract = PRICED.contract.model_copy(
+        update={"clauses": (Clause(clause_id="5.4", text=WRITTEN), *clauses)}
+    )
+    submission = {
+        "clause_id": "5.4",
+        "amendments": [{"amendment_id": i, "effective": d.isoformat()} for i, d in amendments],
+        "kind": "price_increase",
+        "start": "2020-01-01",
+        "end": "2030-12-31",
+        "limit": limit,
+        "reason": "Allowed.",
+    }
+    case = PRICED.model_copy(update={"contract": contract})
+    replies = [call("submit_finding", **submission | changes)]
+    return _investigate(replies + [says("I am stuck.")] * 7, case)
+
+
+def _raised(clause_id, day, percent="50%"):
+    text = f"From {day.day} {day:%B %Y} by invoice date, the limit in clause 5.4 is {percent}."
+    return Clause(clause_id=clause_id, text=text)
+
+
+def test_an_amendment_that_is_not_in_effect_yet_changes_nothing():
+    later = ISSUED + timedelta(days=30)
+    clauses = (_raised("A1.1", later),)
+    result, _ = _price_finding([("A1.1", later)], clauses=clauses)
+    assert result.finding.amended_by is None
+    result, _ = _price_finding([("A1.1", later)], "50%", clauses)
+    assert result.finding is None and "does not state 50%" in result.problem
+
+
+def test_an_amendment_counts_from_its_first_day():
+    result, _ = _price_finding([("A1.1", ISSUED)], "50%", (_raised("A1.1", ISSUED),))
+    assert result.finding.amended_by == "A1.1"
+
+
+def test_two_amendments_in_effect_on_one_clause_go_to_a_person():
+    days = [ISSUED - timedelta(days=n) for n in (20, 10)]
+    clauses = (_raised("A1.1", days[0]), _raised("A2.1", days[1], "60%"))
+    cited = list(zip(("A1.1", "A2.1"), days, strict=True))
+    result, _ = _price_finding(cited, "50%", clauses)
+    assert result.finding is None and "more than one amendment" in result.problem
+
+
+def test_the_kind_of_clause_must_fit_the_mismatch():
+    result, fake = _price_finding([], None, kind="tax_exempt")
+    assert result.finding is None
+    assert any("price_increase" in m.text for m in fake.requests[1].messages if m.role == "tool")
+
+
+@pytest.mark.parametrize(
+    ("subject", "accepted"),
+    [
+        ("No VAT is owed", True),
+        ("Prices are fixed", False),
+        ("Freight is owed up to PHP 3,500.00 before VAT", False),
+    ],
+)
+def test_an_exemption_must_come_from_a_clause_about_vat(subject, accepted):
+    case = next(c for c, a in CASES if a.variant == "wrong_total")
+    text = f"{subject} from 1 January 2020 through December 31, 2030."
+    contract = case.contract.model_copy(update={"clauses": (Clause(clause_id="5.4", text=text),)})
+    submission = call(
+        "submit_finding",
+        clause_id="5.4",
+        kind="tax_exempt",
+        start="2020-01-01",
+        end="2030-12-31",
+        reason="Exempt.",
+    )
+    result, _ = _investigate([submission], case.model_copy(update={"contract": contract}))
+    assert (result.finding is not None) is accepted
+    assert accepted or "exemption from VAT" in result.problem
+
+
+def test_part_of_the_name_of_a_charge_is_sent_back():
+    name = CASE.invoice.charges[0].description
+    result, fake = _investigate([_right(charge=name.split()[0]), _right()])
+    (message,) = _last_messages(fake)
+    assert name in message.text
+    assert result.finding.settlement.payable == ANSWER.payable

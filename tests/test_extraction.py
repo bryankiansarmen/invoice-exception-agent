@@ -61,6 +61,7 @@ def test_a_missing_order_number_is_none(missing):
         ({"order_number": "PO-1"}, "PO-1"),
         ({"supplier_name": "Someone Else"}, "Someone Else"),
         ({"issue_date": "soon"}, "expected fields"),
+        ({"issue_date": "2025-01-31"}, "date"),
     ],
 )
 def test_a_value_that_is_not_on_the_invoice_is_refused(changes, expected):

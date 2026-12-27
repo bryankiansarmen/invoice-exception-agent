@@ -140,12 +140,26 @@ def _check_against_text(invoice: Invoice, text: str) -> None:
         if not re.search(rf"(?<![\w,.-]){re.escape(value)}(?![\w-]|[,.]\d)", text):
             raise ValueError(f"{value!r} is not printed on it")
 
+    if not _has_date(invoice.issue_date, text):
+        raise ValueError(f"the date {invoice.issue_date} is not printed on it")
+
     # Comparing all the amounts also catches a line or charge that was left out or read twice.
     amounts = [invoice.subtotal, invoice.tax, invoice.total]
     amounts += [amount for line in invoice.lines for amount in (line.unit_price, line.amount)]
     amounts += [charge.amount for charge in invoice.charges]
     if Counter(map(format_php, amounts)) != Counter(_AMOUNT.findall(text)):
         raise ValueError("its amounts are not the ones printed on it")
+
+
+def _has_date(day: date, text: str) -> bool:
+    """Whether the date is printed with the month in letters, or as YYYY-MM-DD.
+
+    A form such as 04/10/2026 does not count, because it could mean two dates.
+    """
+    month = rf"(?:{day:%B}|{day:%b})"
+    number = rf"0?{day.day}"
+    forms = rf"{number} {month} {day.year}|{month} {number}, {day.year}|{day.isoformat()}"
+    return bool(re.search(rf"(?<![\w-])(?:{forms})(?![\w-])", text))
 
 
 def _collapse(text: str) -> str:

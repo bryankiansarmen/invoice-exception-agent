@@ -27,15 +27,16 @@ about the amount when a contract clause decides it. That gap is what the agent h
 charge Fuel surcharge   billed PHP 4,575.00   allowed PHP 4,400.00
 Clause 6.3, as changed by Amendment 2
 Proposed total: PHP 4,843,328.00
-Model calls: 4 (6,545 tokens in, 1,481 out)
+Model calls: 7 (16,559 tokens in, 1,783 out)
 ```
 
-1. A Gemini model copies the fields from the invoice PDF. The program checks the amounts, item codes
-   and quantities against the text of the PDF.
+1. A Gemini model copies the fields from the invoice PDF. The program checks the date, amounts, item
+   codes and quantities against the text of the PDF.
 2. The program compares the invoice with the order, the receipt and earlier invoices. A clean invoice
    stops here.
 3. If something does not match, the model searches the contract with read-only tools and names a clause.
-   The program checks that the clause, dates and limit it gives are in the contract.
+   The program checks that the clause, dates and limit it gives are in the contract. It also checks
+   that no amendment to that clause was missed.
 4. The program calculates the amount. The model never does arithmetic.
 
 If a check fails, or the model has no usable answer after 8 replies, the case goes to a person.
@@ -49,6 +50,7 @@ clause and amendment with the answers.
 | --- | --- | --- |
 | First | 8/10 | 58 |
 | After one prompt change | 10/10 | 45 |
+| After stricter checks from a code review | 10/10 | 50 |
 
 Both misses were cases that no clause covers. The model kept searching until it ran out of replies, so
 they went to a person with no amount proposed. The prompt now tells it when to stop searching.
@@ -94,8 +96,10 @@ folder. The same seed always produces the same cases.
   contract and misses it.
 - The agent uses one contract clause per case.
 - Contract search matches words, not meaning.
-- The issue date read from the invoice is not checked against the PDF text. A wrong date could select
-  the wrong clause.
+- The checks prove that a clause says what the agent claims, not that it is the right clause. A person
+  still has to judge that.
+- An invoice that lists the same item twice goes to a person, and so does a clause with two amendments
+  in effect.
 - These scores do not show accuracy on real invoices.
 - 40 held-back cases is a small sample, so a few cases can move a percentage a lot.
 - Each case has at most one planted error. Real invoices can have several.
