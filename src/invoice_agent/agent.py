@@ -11,6 +11,7 @@ from typing import Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
+from opentelemetry import trace
 from pydantic import Field, ValidationError
 
 from invoice_agent.base import Clause, Record
@@ -171,6 +172,20 @@ async def investigate(
             return {"messages": (*state["messages"], message, *results)}
 
         async def run_tool(tool_call: ToolCall) -> str:
+            # Opened here and not in the server, which runs in a task of its own.
+            with trace.get_tracer(__name__).start_as_current_span(tool_call.name) as span:
+                text = await call_tool(tool_call)
+                span.set_attributes(
+                    {
+                        "openinference.span.kind": "TOOL",
+                        "input.value": json.dumps(tool_call.arguments),
+                        "input.mime_type": "application/json",
+                        "output.value": text,
+                    }
+                )
+                return text
+
+        async def call_tool(tool_call: ToolCall) -> str:
             if tool_call.name not in names:
                 return f"There is no tool called {tool_call.name}."
             result = await client.call_tool(tool_call.name, tool_call.arguments)

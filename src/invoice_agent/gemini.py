@@ -1,5 +1,6 @@
 """Google Gemini. This is the only file that knows about Google's library."""
 
+import time
 from itertools import groupby
 
 import httpx
@@ -16,10 +17,17 @@ class GeminiModel:
     def __init__(self, name: str, api_key: str, client: genai.Client | None = None):
         self.name = name
         self._client = client or genai.Client(
-            api_key=api_key, http_options=types.HttpOptions(retry_options=_RETRY)
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                retry_options=_RETRY,
+                # The library retries by itself, so this is the only sign of a new attempt.
+                client_args={"event_hooks": {"request": [self._start_clock]}},
+            ),
         )
+        self._started = 0.0
 
     def generate(self, request: Request) -> Reply:
+        self._start_clock()
         try:
             response = self._client.models.generate_content(
                 model=self.name, contents=_contents(request.messages), config=_config(request)
@@ -28,7 +36,10 @@ class GeminiModel:
             raise ModelError(self._explain(error)) from error
         except (httpx.HTTPError, httpx2.HTTPError) as error:
             raise ModelError(f"Could not reach Gemini: {error}") from error
-        return _reply(response)
+        return _reply(response, time.perf_counter() - self._started)
+
+    def _start_clock(self, _attempt: object = None) -> None:
+        self._started = time.perf_counter()
 
     def _explain(self, error: errors.APIError) -> str:
         if error.code == 429:
@@ -89,7 +100,7 @@ def _result_part(message: Message) -> types.Part:
     )
 
 
-def _reply(response: types.GenerateContentResponse) -> Reply:
+def _reply(response: types.GenerateContentResponse, seconds: float) -> Reply:
     content = response.candidates[0].content if response.candidates else None
     parts = (content.parts if content else None) or []
     usage = response.usage_metadata or types.GenerateContentResponseUsageMetadata()
@@ -106,4 +117,5 @@ def _reply(response: types.GenerateContentResponse) -> Reply:
         ),
         input_tokens=usage.prompt_token_count or 0,
         output_tokens=(usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0),
+        seconds=seconds,
     )

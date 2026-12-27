@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
+from opentelemetry import trace
 from pydantic import ConfigDict, ValidationError
 
 from invoice_agent.base import Record
@@ -54,12 +55,44 @@ class Reply(_Saved):
     message: Message
     input_tokens: int
     output_tokens: int
+    # How long the model took. Not counted: attempts that failed, and the waits between them.
+    seconds: float = 0.0
 
 
 class Model(Protocol):
     name: str
 
     def generate(self, request: Request) -> Reply: ...
+
+
+class TracedModel:
+    """A model that leaves a span for each call."""
+
+    def __init__(self, model: Model):
+        self.name = model.name
+        self._model = model
+
+    def generate(self, request: Request) -> Reply:
+        with trace.get_tracer(__name__).start_as_current_span("model") as span:
+            span.set_attributes({"openinference.span.kind": "LLM", "llm.model_name": self.name})
+            if span.is_recording():
+                # Without the PDF, and without the tools, which are the same in every call.
+                unwanted = {"tools": True, "messages": {"__all__": {"pdf", "raw"}}}
+                asked = request.model_dump_json(exclude=unwanted, exclude_defaults=True)
+                span.set_attributes({"input.value": asked, "input.mime_type": "application/json"})
+            reply = self._model.generate(request)
+            if span.is_recording():
+                said = reply.message.model_dump_json(exclude={"raw"}, exclude_defaults=True)
+                span.set_attributes({"output.value": said, "output.mime_type": "application/json"})
+            span.set_attributes(
+                {
+                    "llm.token_count.prompt": reply.input_tokens,
+                    "llm.token_count.completion": reply.output_tokens,
+                    "llm.token_count.total": reply.input_tokens + reply.output_tokens,
+                    "reply.seconds": reply.seconds,
+                }
+            )
+            return reply
 
 
 class SavedReplies:
@@ -72,10 +105,13 @@ class SavedReplies:
 
     def generate(self, request: Request) -> Reply:
         path = self._folder / f"{self._key(request)}.json"
+        span = trace.get_current_span()
         try:
-            return Reply.model_validate_json(path.read_bytes())
+            reply = Reply.model_validate_json(path.read_bytes())
+            span.set_attribute("reply.saved", True)
+            return reply
         except (OSError, ValidationError):
-            pass  # Never saved, or damaged. Either way, ask.
+            span.set_attribute("reply.saved", False)  # Never saved, or damaged. Either way, ask.
         reply = self._model.generate(request)
         try:
             self._folder.mkdir(parents=True, exist_ok=True)

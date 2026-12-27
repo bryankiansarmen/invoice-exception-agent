@@ -102,6 +102,7 @@ def _result(**changes):
         "model_calls": 5,
         "input_tokens": 6120,
         "output_tokens": 410,
+        "model_seconds": 12.5,
     }
     return Result(**values | changes)
 

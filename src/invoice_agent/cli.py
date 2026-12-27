@@ -27,6 +27,7 @@ from invoice_agent.storage import (
     write_dataset,
 )
 from invoice_agent.tools import search_clauses
+from invoice_agent.tracing import start_tracing
 
 # The database in compose.yaml.
 _DATABASE = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
@@ -159,10 +160,15 @@ def _run(args: argparse.Namespace) -> None:
     else:
         search = _clause_index(args).for_case(args.case_id, records.contract)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
-    result = run_case(args.case_id, records, pdf, model, search)
-    # A result can quote the model, and a Windows console cannot show every character.
-    sys.stdout.reconfigure(errors="replace")
-    print(to_text(result))
+    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
+    stop_tracing = start_tracing(endpoint) if endpoint else lambda: None
+    try:
+        result = run_case(args.case_id, records, pdf, model, search)
+        # A result can quote the model, and a Windows console cannot show every character.
+        sys.stdout.reconfigure(errors="replace")
+        print(to_text(result), flush=True)
+    finally:
+        stop_tracing()  # Last, because it can take a few seconds if nothing receives the trace.
 
 
 def _broken_dataset(root: Path, error: ValueError) -> CommandError:
