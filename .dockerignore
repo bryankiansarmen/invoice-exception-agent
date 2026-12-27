@@ -1,0 +1,9 @@
+.git
+.venv
+.superpowers
+.replies
+data
+docs
+**/__pycache__
+**/*.egg-info
+.env*

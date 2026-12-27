@@ -27,6 +27,26 @@ services:
     volumes:
       - phoenix:/data
 
+  # Not started by `docker compose up`. Use `docker compose run --rm app index`, for example.
+  app:
+    build: .
+    profiles: [app]
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
+      FASTEMBED_CACHE_PATH: /models
+    volumes:
+      - ./data:/app/data
+      - ./.replies:/app/.replies
+      - models:/models
+    depends_on:
+      db:
+        condition: service_healthy
+      phoenix:
+        condition: service_started
+
 volumes:
   db:
   phoenix:
+  models:
