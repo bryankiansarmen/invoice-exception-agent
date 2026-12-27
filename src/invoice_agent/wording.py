@@ -14,7 +14,8 @@ TERMS: dict[str, dict[Split, tuple[str, ...]]] = {
             "included. Any part of a unit price above that limit is not owed.",
             "From {start} through {end}, unit prices may exceed the purchase order price by no "
             "more than {percent}. Both days count, and the invoice date decides whether this "
-            "clause applies. The Buyer owes nothing for an increase beyond this limit.",
+            "clause applies. If the increase is larger, the Buyer owes the ordered price plus "
+            "{percent}.",
             "Where the Supplier's costs rise, it may pass on an increase of at most "
             "{percent_words} over the ordered unit price. The invoice date must be no earlier than "
             "{start_us} and no later than {end_us}. If the increase is larger, the Buyer owes the "

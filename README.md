@@ -43,7 +43,7 @@ on a different charge.
 
 Amendments at the end of each contract change a limit or a date in an earlier clause from a given
 day. In 21 of the 45 contract cases, ignoring an amendment gives the wrong amount. Every contract also
-has amendments that make no difference, and some that have not taken effect yet.
+has at least one amendment that makes no difference, and some amendments have not taken effect yet.
 
 Each kind of term has six wordings in the development cases and three others in the held-back cases.
 Each kind of amendment has three and two. The agent is therefore scored on sentences that were not
@@ -59,7 +59,7 @@ folder. The same seed always produces the same cases.
 - Each case has at most one planted error. Real invoices can have several.
 - The baseline reads structured JSON, not the PDFs, so reading errors are not measured yet.
 - The contracts are still built from templates. Real contracts vary far more in wording and structure.
-- The longest contract is about 1,000 words, so a whole contract still fits in one prompt. An agent
+- The longest contract is about 1,100 words, so a whole contract still fits in one prompt. An agent
   that searches the contract may not beat a single prompt that contains all of it. A later step will
   compare the two.
 

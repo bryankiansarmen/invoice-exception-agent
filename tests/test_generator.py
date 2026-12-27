@@ -6,7 +6,7 @@ from oracle import solve
 from invoice_agent.generator import generate
 from invoice_agent.models import ExceptionType
 from invoice_agent.terms import amend, amendment_clause, to_clause
-from invoice_agent.wording import STANDING
+from invoice_agent.wording import AMENDMENTS, STANDING
 
 CASES = generate(seed=7)
 
@@ -104,10 +104,63 @@ def test_other_amendments_do_not_matter(seed):
         named = tuple(a for a in answer.amendments if a.clause_id == answer.amended_by)
         assert solve(case, answer.terms, named) == (answer.exception_type, answer.payable)
         others = [a for a in answer.amendments if a not in named]
-        assert len(others) in (2, 3)
-        assert len({a.effective > case.invoice.issue_date for a in others}) == 2
+        assert others and len(answer.amendments) in (2, 3)
         assert {a.target for a in answer.amendments} <= {t.clause_id for t in answer.terms}
         assert answer.clause_id not in {a.target for a in others}
+
+
+def test_the_number_of_amendments_in_effect_does_not_show_an_amended_case():
+    counts = {True: set(), False: set()}
+    for seed in range(10):
+        for case, answer in generate(seed):
+            started = [a for a in answer.amendments if a.effective <= case.invoice.issue_date]
+            shape = (len(started), len(answer.amendments))
+            counts[answer.amended_by is not None].add(shape)
+    assert counts[True] == counts[False]
+    assert len(counts[True]) > 2
+
+
+def test_the_deciding_amendment_looks_like_ones_that_do_not_matter():
+    deciding, others = set(), set()
+    for seed in range(10):
+        for case, answer in generate(seed):
+            terms = {t.clause_id: t for t in answer.terms}
+            for amendment in answer.amendments:
+                if amendment.effective > case.invoice.issue_date:
+                    continue
+                name, value = amendment.change
+                term = terms[amendment.target]
+                first = getattr(term, name)
+                look = (term.kind, name, value > first, first if name == "max_bp" else None)
+                (deciding if amendment.clause_id == answer.amended_by else others).add(look)
+    assert deciding <= others, deciding - others
+    assert {(name, up) for _, name, up, _ in deciding} == {
+        ("start", True),
+        ("end", True),
+        ("end", False),
+        ("max_bp", True),
+        ("max_bp", False),
+        ("cap", True),
+        ("cap", False),
+    }
+
+
+def test_large_first_caps_do_not_show_the_deciding_clause():
+    largest = {True: 0, False: 0}
+    for seed in range(10):
+        for _, answer in generate(seed):
+            for term in answer.terms:
+                if term.kind == "permitted_charge":
+                    decides = term.clause_id == answer.clause_id
+                    largest[decides] = max(largest[decides], term.cap)
+    assert min(largest.values()) > 900_000
+
+
+def test_every_kind_of_amendment_is_in_both_splits():
+    kinds = {"dev": set(), "held_back": set()}
+    for _, answer in CASES:
+        kinds[answer.split] |= {a.change[0] for a in answer.amendments}
+    assert kinds["dev"] == kinds["held_back"] == set(AMENDMENTS)
 
 
 def test_within_variants_are_payable_as_billed():

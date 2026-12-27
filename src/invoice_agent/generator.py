@@ -228,11 +228,19 @@ def _build(rng: Random, case_id: str, spec: _Spec) -> tuple[Case, Answer]:
         ),
     ]
     first_written, amendments = draft.term, []
+    # Drawn before looking at the case, so the counts do not show whether it is amended.
+    in_effect = rng.randint(1, 3)
+    not_yet_in_effect = rng.randint(max(0, 2 - in_effect), 3 - in_effect)
     if draft.needs_contract and spec.amended:
-        first_written, amendment = _amend_deciding_term(rng, draft, spec)
+        first_written, draft.term, amendment = _amended(
+            rng, issue_date, draft.term, rng.choice(_DECIDING_CHANGES[spec.variant])
+        )
         amendments.append(amendment)
-    irrelevant = _irrelevant_terms(rng, draft, spec)
-    amendments += _irrelevant_amendments(rng, issue_date, irrelevant)
+        in_effect -= 1
+    irrelevant, more = _amend_irrelevant_terms(
+        rng, issue_date, _irrelevant_terms(rng, draft, spec), in_effect, not_yet_in_effect
+    )
+    amendments += more
     terms = [first_written] if first_written else []
     terms += irrelevant
     if draft.needs_contract and is_active(draft.term, issue_date) and rng.random() < 0.6:
@@ -426,7 +434,15 @@ _PLANTERS = {
 }
 
 _TERM_KINDS = (PriceIncrease, PermittedCharge, ShortDelivery, TaxExempt)
-_KINDS_WITH_A_LIMIT = (PriceIncrease, PermittedCharge, ShortDelivery)
+# How an amendment can have changed the deciding clause. Each gives a wrong amount if missed.
+_DECIDING_CHANGES = {
+    "within": ("extend", "raise"),
+    "exempt": ("extend",),
+    "over_cap": ("lower",),
+    "beyond": ("lower",),
+    "expired": ("cut_short",),
+    "not_yet": ("postpone",),
+}
 # Clean cases are listed because `unused_increase` already has a price increase.
 _KIND_THAT_DECIDES = {
     ExceptionType.CLEAN: PriceIncrease,
@@ -443,66 +459,101 @@ def _departure(rng: Random, spec: _Spec, limit: int, step: int) -> int:
         return limit + rng.randint(1, limit // step) * step
     if spec.variant == "within" and spec.at_limit:
         return limit
-    return limit - rng.randint(1, limit // step - 1) * step
+    # Above half the limit, so that a case still turns on an amendment that doubled it.
+    return limit - rng.randint(1, (limit - 1) // (2 * step)) * step
 
 
 def _irrelevant_terms(rng: Random, draft: _Draft, spec: _Spec) -> list[Term]:
     """Terms that a reader must rule out. None of them changes the type or the amount."""
     own_kind = _KIND_THAT_DECIDES.get(spec.exception_type)
     kinds = [k for k in _TERM_KINDS if k is not own_kind]
-    chosen = rng.sample(kinds, rng.randint(2, 3))
-    # At least two need a limit, because that is what irrelevant amendments change.
-    chosen += [k for k in kinds if k in _KINDS_WITH_A_LIMIT and k not in chosen][
-        : 2 - sum(k in _KINDS_WITH_A_LIMIT for k in chosen)
-    ]
+    # At least three, because a contract can have three amendments that do not matter.
+    chosen = rng.sample(kinds, rng.randint(3, len(kinds)))
     terms = [_irrelevant_term(rng, draft, kind) for kind in chosen]
     if draft.charges:
         terms.append(_irrelevant_term(rng, draft, PermittedCharge))
     return terms
 
 
-def _amend_deciding_term(rng: Random, draft: _Draft, spec: _Spec) -> tuple[Term, Amendment]:
-    """The deciding term as first written, and the amendment that made it what it is now.
+def _amended(
+    rng: Random, issue_date: date, term: Term, change: str
+) -> tuple[Term, Term, Amendment]:
+    """The term as first written, the term on the invoice date, and the amendment between them.
 
-    The two differ enough that missing the amendment gives a wrong amount.
+    Deciding and irrelevant terms both come through here, so their amendments look alike.
     """
-    term, issue_date = draft.term, draft.issue_date
-    if spec.variant in ("within", "exempt"):
-        changed = "end"
-        first_value = _days_before(rng, issue_date, 1, 45)
-        # The planter may have opened the term later than this first end.
+    if change == "extend":
+        # The end first written has passed, and the planter may have opened the term after it.
+        first_value = _days_before(rng, min(issue_date, term.end), 1, 45)
         term = term.model_copy(update={"start": _days_before(rng, first_value, 90, 300)})
-        draft.term = term
-        effective = _days_before(rng, first_value, 0, 30)
-    elif spec.variant == "expired":
-        changed = "end"
+        name, effective = "end", _days_before(rng, first_value, 0, 30)
+    elif change == "cut_short":
         first_value = issue_date + timedelta(days=rng.randint(1, 180))
-        effective = _days_before(rng, term.end, 0, 30)
-    elif spec.variant == "not_yet":
-        changed = "start"
+        name, effective = "end", _days_before(rng, term.end, 0, 30)
+    elif change == "postpone":
         first_value = _days_before(rng, issue_date, 1, 60)
-        effective = _days_before(rng, first_value, 0, 30)
+        name, effective = "start", _days_before(rng, first_value, 0, 30)
     else:
-        changed = _limit_name(term)
-        first_value = getattr(term, changed) * 2
-        effective = _days_before(rng, issue_date, 0, 45)
-    amendment = _amendment(term, effective, changed, getattr(term, changed))
-    return term.model_copy(update={changed: first_value}), amendment
-
-
-def _irrelevant_amendments(rng: Random, issue_date: date, terms: list[Term]) -> list[Amendment]:
-    """New limits for terms that do not decide the case, some of them not in effect yet."""
-    with_limit = [t for t in terms if isinstance(t, _KINDS_WITH_A_LIMIT)]
-    amendments = []
-    for index, term in enumerate(rng.sample(with_limit, min(len(with_limit), rng.randint(2, 3)))):
-        if index % 2 == 0:
-            effective = issue_date + timedelta(days=rng.randint(1, 60))
-        else:
-            effective = _days_before(rng, issue_date, 0, 60)
         name = _limit_name(term)
+        value = getattr(term, name)
+        first_value = value * 2 if change == "lower" else value // 2
+        effective = _days_before(rng, min(issue_date, term.end), 0, 45)
+    amendment = _amendment(term, effective, name, getattr(term, name))
+    return term.model_copy(update={name: first_value}), term, amendment
+
+
+def _amend_irrelevant_terms(
+    rng: Random, issue_date: date, terms: list[Term], in_effect: int, not_yet_in_effect: int
+) -> tuple[list[Term], list[Amendment]]:
+    """The terms as first written, and amendments to some of them that do not matter."""
+    first_written, amendments = [], []
+    for index, term in enumerate(rng.sample(terms, len(terms))):
+        if index < in_effect:
+            if isinstance(term, TaxExempt):
+                # Any other change would leave an exemption that once covered the invoice.
+                changes = ["extend"] if term.end < issue_date else []
+            else:
+                changes = ["lower", "raise"]
+                if term.end < issue_date:
+                    changes += ["extend", "cut_short"]
+                elif term.start > issue_date:
+                    changes += ["postpone"]
+                else:
+                    changes += ["extend"]
+            if changes:
+                term, _, amendment = _amended(rng, issue_date, term, rng.choice(changes))
+            else:
+                amendment = _postponed_again(rng, issue_date, term)
+            amendments.append(amendment)
+        elif index < in_effect + not_yet_in_effect:
+            amendments.append(_future_amendment(rng, issue_date, term))
+        first_written.append(term)
+    return first_written, amendments
+
+
+def _postponed_again(rng: Random, issue_date: date, term: Term) -> Amendment:
+    """Moves a start that is after the invoice date to a later one."""
+    start = term.start + timedelta(days=rng.randint(1, 60))
+    return _amendment(term, _days_before(rng, issue_date, 0, 30), "start", start)
+
+
+def _future_amendment(rng: Random, issue_date: date, term: Term) -> Amendment:
+    """An amendment that takes effect after the invoice date."""
+    effective = issue_date + timedelta(days=rng.randint(1, 60))
+    names = ["end"]
+    if term.start > effective:
+        names.append("start")
+    if term.end >= effective and not isinstance(term, TaxExempt):
+        names.append(_limit_name(term))
+    name = rng.choice(names)
+    if name == "end":
+        value = max(term.end, effective) + timedelta(days=rng.randint(30, 180))
+    elif name == "start":
+        value = term.start + timedelta(days=rng.randint(1, 60))
+    else:
         limit = getattr(term, name)
-        amendments.append(_amendment(term, effective, name, rng.choice((limit // 2, limit * 2))))
-    return amendments
+        value = rng.choice((limit // 2, limit * 2))
+    return _amendment(term, effective, name, value)
 
 
 def _limit_name(term: Term) -> str:
