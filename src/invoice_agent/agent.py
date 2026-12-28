@@ -7,13 +7,13 @@ calculates the amount.
 import json
 import re
 from datetime import date
-from typing import Literal, TypedDict
+from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
 from opentelemetry import trace
-from pydantic import Field, ValidationError
+from pydantic import BeforeValidator, Field, ValidationError
 
 from invoice_agent.base import Clause, Record
 from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCall, ToolSpec
@@ -57,6 +57,7 @@ is owed, then call submit_finding. Never calculate amounts: a program does that 
 """  # noqa: E501
 _CALL_A_TOOL = "Reply with a tool call. When you know the clause, call submit_finding."
 _SUBMIT = "submit_finding"
+_LABEL = re.compile(r"^\s*(?:(?:clause|amendment|id)\s+)+", re.IGNORECASE)
 _PERCENT = re.compile(r"(\d+)(?:\.(\d{1,2}))?\s*(?:%|per ?cent\b)", re.IGNORECASE)
 _PHP = re.compile(r"PHP\s*[\d,]*\d(?:\.\d{2})?")
 _KINDS = {
@@ -82,8 +83,16 @@ class Investigation(Record):
     replies: tuple[Reply, ...]
 
 
+def _without_label(clause_id: object) -> object:
+    """Turn "clause id 6.3" into "6.3"."""
+    return _LABEL.sub("", clause_id).strip() if isinstance(clause_id, str) else clause_id
+
+
+_ClauseId = Annotated[str, BeforeValidator(_without_label)]
+
+
 class _CitedAmendment(Record):
-    amendment_id: str = Field(description='Such as "A2.1".')
+    amendment_id: _ClauseId = Field(description='Such as "A2.1".')
     effective: date = Field(
         description="The first invoice date the amendment applies to, as YYYY-MM-DD. This is not "
         "a new start or end date that it gives the clause."
@@ -91,7 +100,7 @@ class _CitedAmendment(Record):
 
 
 class _Submission(Record):
-    clause_id: str | None = Field(
+    clause_id: _ClauseId | None = Field(
         None, description='The clause that decides, such as "6.3". Null if no clause applies.'
     )
     amendments: tuple[_CitedAmendment, ...] = Field(

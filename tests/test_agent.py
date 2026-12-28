@@ -112,6 +112,23 @@ def test_a_claim_without_evidence_goes_to_a_person(changes, expected):
     assert result.finding is None and expected in result.problem
 
 
+@pytest.mark.parametrize("written", ["id {}", "clause {}", "Clause id {}", " {} "])
+def test_a_clause_number_can_have_a_label(written):
+    changes = {"clause_id": written.format(ANSWER.clause_id)}
+    changes |= {
+        "amendments": [
+            {"amendment_id": written.format(a.clause_id), "effective": a.effective.isoformat()}
+            for a in ANSWER.amendments
+            if a.target == ANSWER.clause_id
+        ]
+    }
+    result, _ = _investigate([_right(**changes)])
+    assert result.problem is None
+    assert result.finding.clause_id == ANSWER.clause_id
+    assert result.finding.amended_by == ANSWER.amended_by
+    assert result.finding.settlement.payable == ANSWER.payable
+
+
 def test_an_amendment_of_another_clause_goes_to_a_person():
     other = next(a for a in ANSWER.amendments if a.target != ANSWER.clause_id)
     result, _ = _investigate([_right(**_amendments(other.clause_id))])
