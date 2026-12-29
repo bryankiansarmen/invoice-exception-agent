@@ -3,8 +3,8 @@
 | Method | Correct amount | Wrong amount | Sent to a person | Correct amount, contract needed | Correct type | False alarms |
 | --- | --- | --- | --- | --- | --- | --- |
 | Rules only | 57/80 (71.2%) | 23 | 0 | 8/31 (25.8%) | 75/80 (93.8%) | 0/20 (0.0%) |
-| One prompt, whole contract | 74/80 (92.5%) | 5 | 1 | 26/31 (83.9%) | 75/80 (93.8%) | 0/20 (0.0%) |
-| Agent with search | 68/80 (85.0%) | 5 | 7 | 23/31 (74.2%) | 75/80 (93.8%) | 0/20 (0.0%) |
+| One prompt, whole contract | 73/80 (91.2%) | 5 | 2 | 24/31 (77.4%) | 75/80 (93.8%) | 0/20 (0.0%) |
+| Agent with search | 69/80 (86.2%) | 5 | 6 | 24/31 (77.4%) | 75/80 (93.8%) | 0/20 (0.0%) |
 
 A case sent to a person is not a correct amount, and it is not a wrong one either. "False alarms"
 counts clean invoices that were flagged or sent to a person, so lower is better.
@@ -14,16 +14,16 @@ Clauses, and the means per case:
 | Method | Right clause cited | Right clause in the top 5 | Model calls | Tokens in | Tokens out | Seconds |
 | --- | --- | --- | --- | --- | --- | --- |
 | Rules only | n/a | n/a | 0.0 | 0 | 0 | 0.0 |
-| One prompt, whole contract | 26/31 (83.9%) | n/a | 2.0 | 6,207 | 1,426 | 6.5 |
-| Agent with search | 23/31 (74.2%) | 26/31 (83.9%) | 4.5 | 9,528 | 952 | 12.0 |
+| One prompt, whole contract | 24/31 (77.4%) | n/a | 1.7 | 3,959 | 1,167 | 6.1 |
+| Agent with search | 24/31 (77.4%) | 26/31 (83.9%) | 4.5 | 9,691 | 1,024 | 14.5 |
 
 Ordinary and long contracts, without the clean invoices:
 
 | Method | Correct amount, contract needed: ordinary | Long | Tokens in per exception: ordinary | Long |
 | --- | --- | --- | --- | --- |
 | Rules only | 3/17 (17.6%) | 5/14 (35.7%) | 0 | 0 |
-| One prompt, whole contract | 14/17 (82.4%) | 12/14 (85.7%) | 4,857 | 11,292 |
-| Agent with search | 13/17 (76.5%) | 10/14 (71.4%) | 11,249 | 13,756 |
+| One prompt, whole contract | 13/17 (76.5%) | 11/14 (78.6%) | 3,066 | 7,088 |
+| Agent with search | 14/17 (82.4%) | 10/14 (71.4%) | 11,311 | 14,128 |
 
 - The rules get the invoice as data. The other two read the PDF, which can also go wrong.
 - One prompt and the agent use the same model (gemini-3.5-flash-lite), checks and arithmetic. Only the way they
