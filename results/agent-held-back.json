@@ -1,0 +1,132 @@
+{
+  "seed": 7,
+  "model": "gemini-3.5-flash-lite",
+  "scores": [
+    {
+      "method": "rules",
+      "amount": {
+        "correct": 30,
+        "total": 40
+      },
+      "wrong_amount": 10,
+      "sent_to_person": 0,
+      "contract_amount": {
+        "correct": 4,
+        "total": 14
+      },
+      "exception_type": {
+        "correct": 38,
+        "total": 40
+      },
+      "false_alarms": {
+        "correct": 0,
+        "total": 10
+      },
+      "clause_cited": null,
+      "clause_found": null,
+      "usage": {
+        "model_calls": 0.0,
+        "input_tokens": 0.0,
+        "output_tokens": 0.0,
+        "seconds": 0.0
+      },
+      "ordinary_contract_amount": {
+        "correct": 4,
+        "total": 6
+      },
+      "long_contract_amount": {
+        "correct": 0,
+        "total": 8
+      },
+      "ordinary_input_tokens": 0.0,
+      "long_input_tokens": 0.0
+    },
+    {
+      "method": "prompt",
+      "amount": {
+        "correct": 37,
+        "total": 40
+      },
+      "wrong_amount": 2,
+      "sent_to_person": 1,
+      "contract_amount": {
+        "correct": 11,
+        "total": 14
+      },
+      "exception_type": {
+        "correct": 38,
+        "total": 40
+      },
+      "false_alarms": {
+        "correct": 0,
+        "total": 10
+      },
+      "clause_cited": {
+        "correct": 11,
+        "total": 14
+      },
+      "clause_found": null,
+      "usage": {
+        "model_calls": 1.7,
+        "input_tokens": 4204.725,
+        "output_tokens": 1246.3,
+        "seconds": 7.352004727502935
+      },
+      "ordinary_contract_amount": {
+        "correct": 6,
+        "total": 6
+      },
+      "long_contract_amount": {
+        "correct": 5,
+        "total": 8
+      },
+      "ordinary_input_tokens": 3326.0,
+      "long_input_tokens": 6790.944444444444
+    },
+    {
+      "method": "agent",
+      "amount": {
+        "correct": 33,
+        "total": 40
+      },
+      "wrong_amount": 3,
+      "sent_to_person": 4,
+      "contract_amount": {
+        "correct": 10,
+        "total": 14
+      },
+      "exception_type": {
+        "correct": 38,
+        "total": 40
+      },
+      "false_alarms": {
+        "correct": 0,
+        "total": 10
+      },
+      "clause_cited": {
+        "correct": 10,
+        "total": 14
+      },
+      "clause_found": {
+        "correct": 11,
+        "total": 14
+      },
+      "usage": {
+        "model_calls": 4.8,
+        "input_tokens": 10589.0,
+        "output_tokens": 967.85,
+        "seconds": 17.70070701749355
+      },
+      "ordinary_contract_amount": {
+        "correct": 6,
+        "total": 6
+      },
+      "long_contract_amount": {
+        "correct": 4,
+        "total": 8
+      },
+      "ordinary_input_tokens": 13293.916666666666,
+      "long_input_tokens": 14332.944444444445
+    }
+  ]
+}

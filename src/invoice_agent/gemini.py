@@ -11,6 +11,7 @@ from google.genai import errors, types
 from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall
 
 _RETRY = types.HttpRetryOptions(attempts=3, initial_delay=5, max_delay=30)
+_TIMEOUT = 120_000  # Milliseconds, for each attempt. A timeout counts as an attempt that failed.
 
 
 class GeminiModel:
@@ -19,6 +20,7 @@ class GeminiModel:
         self._client = client or genai.Client(
             api_key=api_key,
             http_options=types.HttpOptions(
+                timeout=_TIMEOUT,
                 retry_options=_RETRY,
                 # The library retries by itself, so this is the only sign of a new attempt.
                 client_args={"event_hooks": {"request": [self._start_clock]}},

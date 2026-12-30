@@ -4,7 +4,7 @@ import logging
 from datetime import timedelta
 
 import pytest
-from fakes import FakeModel, call, calls, says, word_search
+from fakes import FakeModel, call, calls, right_submission, says, word_search
 
 from invoice_agent.agent import MAX_MODEL_CALLS, investigate
 from invoice_agent.base import Clause
@@ -13,7 +13,6 @@ from invoice_agent.matching import match_invoice, settle
 from invoice_agent.models import ExceptionType
 from invoice_agent.money import format_php
 from invoice_agent.search import SearchError
-from invoice_agent.terms import amend
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
 CASE, ANSWER = next(
@@ -32,29 +31,7 @@ def _investigate(replies, case=CASE, search=None):
 
 
 def _right(answer=ANSWER, case=CASE, **changes):
-    """The submission of a model that makes no mistake, apart from `changes`."""
-    written = next(t for t in answer.terms if t.clause_id == answer.clause_id)
-    term = amend(written, answer.amendments, case.invoice.issue_date)
-    limit = None
-    if hasattr(term, "max_bp"):
-        limit = f"{term.max_bp / 100:g}%"
-    elif hasattr(term, "cap"):
-        limit = format_php(term.cap)
-    submission = {
-        "clause_id": term.clause_id,
-        "amendments": [
-            {"amendment_id": a.clause_id, "effective": a.effective.isoformat()}
-            for a in answer.amendments
-            if a.target == term.clause_id
-        ],
-        "kind": term.kind,
-        "start": term.start.isoformat(),
-        "end": term.end.isoformat(),
-        "limit": limit,
-        "charge": getattr(term, "description", None),
-        "reason": "This clause covers it.",
-    }
-    return call("submit_finding", **submission | changes)
+    return right_submission(case, answer, **changes)
 
 
 def _amendments(clause_id, effective="2026-01-01"):
@@ -133,6 +110,23 @@ def test_no_clause_uses_the_order():
 def test_a_claim_without_evidence_goes_to_a_person(changes, expected):
     result, _ = _investigate([_right(**changes)])
     assert result.finding is None and expected in result.problem
+
+
+@pytest.mark.parametrize("written", ["id {}", "clause {}", "Clause id {}", " {} "])
+def test_a_clause_number_can_have_a_label(written):
+    changes = {"clause_id": written.format(ANSWER.clause_id)}
+    changes |= {
+        "amendments": [
+            {"amendment_id": written.format(a.clause_id), "effective": a.effective.isoformat()}
+            for a in ANSWER.amendments
+            if a.target == ANSWER.clause_id
+        ]
+    }
+    result, _ = _investigate([_right(**changes)])
+    assert result.problem is None
+    assert result.finding.clause_id == ANSWER.clause_id
+    assert result.finding.amended_by == ANSWER.amended_by
+    assert result.finding.settlement.payable == ANSWER.payable
 
 
 def test_an_amendment_of_another_clause_goes_to_a_person():
@@ -338,3 +332,38 @@ def test_part_of_the_name_of_a_charge_is_sent_back():
     (message,) = _last_messages(fake)
     assert name in message.text
     assert result.finding.settlement.payable == ANSWER.payable
+
+
+def _read_whole(replies, case=CASE):
+    """Like `_investigate`, but the contract is in the prompt and there is no search."""
+    fake = FakeModel(replies)
+    match = match_invoice(case.invoice, case.records)
+    return asyncio.run(investigate(case.invoice, case.records, match, fake, None)), fake
+
+
+def test_without_a_search_the_whole_contract_is_in_the_prompt():
+    _, fake = _read_whole([_right()])
+    (request,) = fake.requests
+    lines = request.messages[0].text.splitlines()
+    assert all(f"{clause.clause_id} {clause.text}" in lines for clause in CASE.contract.clauses)
+    assert [t.name for t in request.tools] == ["submit_finding"]
+
+
+def test_without_a_search_the_right_submission_settles_every_development_case():
+    for case, answer in CASES:
+        if answer.clause_id:
+            result, _ = _read_whole([_right(answer, case)], case)
+            assert result.problem is None, (case.case_id, result.problem)
+            assert result.finding.settlement.payable == answer.payable
+
+
+def test_without_a_search_a_mistake_can_be_corrected():
+    result, _ = _read_whole([_right(amendments=[]), _right()])
+    assert result.finding.settlement.payable == ANSWER.payable
+    assert len(result.replies) == 2
+
+
+def test_without_a_search_other_tools_do_not_exist():
+    _, fake = _read_whole([call("search_contract", query="freight"), _right()])
+    (message,) = _last_messages(fake)
+    assert message.text == "There is no tool called search_contract."

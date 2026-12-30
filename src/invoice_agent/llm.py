@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
@@ -93,6 +95,31 @@ class TracedModel:
                 }
             )
             return reply
+
+
+class PacedModel:
+    """A model that spaces out its requests, to stay under a limit per minute."""
+
+    def __init__(
+        self,
+        model: Model,
+        seconds_between: float = 4.5,
+        clock: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+    ):
+        self.name = model.name
+        self._model = model
+        self._seconds_between = seconds_between
+        self._clock = clock
+        self._sleep = sleep
+        self._next = float("-inf")
+
+    def generate(self, request: Request) -> Reply:
+        wait = self._next - self._clock()
+        if wait > 0:
+            self._sleep(wait)
+        self._next = self._clock() + self._seconds_between
+        return self._model.generate(request)
 
 
 class SavedReplies:

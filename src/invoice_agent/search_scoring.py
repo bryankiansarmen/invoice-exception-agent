@@ -4,7 +4,7 @@ from collections.abc import Callable
 from typing import get_args
 
 from invoice_agent.base import Clause, Record
-from invoice_agent.models import Answer, Case, ExceptionType
+from invoice_agent.models import Answer, Case, Contract, ExceptionType
 from invoice_agent.scoring import Rate, to_cell
 from invoice_agent.search import Mode
 
@@ -51,6 +51,10 @@ class SearchScore(Record):
     total: int
 
 
+def is_long(contract: Contract) -> bool:
+    return len(contract.clauses) > _LONG
+
+
 def queries(case: Case, exception_type: ExceptionType) -> tuple[str, ...]:
     name = case.invoice.charges[0].description if case.invoice.charges else ""
     return tuple(query.format(name=name) for query in _QUERIES[exception_type])
@@ -68,7 +72,7 @@ def score_search(
     outcomes = {(method, long): [] for method in METHODS for long in (False, True)}
     for answer in wanted:
         case = by_id[answer.case_id]
-        long = len(case.contract.clauses) > _LONG
+        long = is_long(case.contract)
         for query in queries(case, answer.exception_type):
             for method in METHODS:
                 found = search(method, case.case_id, query)[:_FOUND_WITHIN]

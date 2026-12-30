@@ -32,7 +32,7 @@ class Result(Record):
 
 
 def run_case(
-    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search
+    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search | None
 ) -> Result:
     with trace.get_tracer(__name__).start_as_current_span(case_id) as span:
         span.set_attribute("openinference.span.kind", "AGENT")
@@ -45,7 +45,7 @@ def run_case(
 
 
 def _run_case(
-    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search
+    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search | None
 ) -> Result:
     try:
         invoice, reply = extract_invoice(pdf, records, model)
