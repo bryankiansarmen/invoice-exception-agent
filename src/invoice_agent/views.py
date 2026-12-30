@@ -78,7 +78,7 @@ def case_row(summary: CaseSummary) -> CaseRow:
         proposed=format_php(settlement.payable) if settlement else None,
         approved=_amount(summary.amount),
         needs_processing=summary.needs_processing,
-        contract_not_checked=result.status == "clean",
+        contract_not_checked=result.exception_type is ExceptionType.CLEAN,
     )
 
 
@@ -144,7 +144,9 @@ def _tab(summary: CaseSummary) -> Tab:
 def _title(result: Result) -> str:
     if result.invoice is None:
         return "Invoice could not be read"
-    if result.exception_type is None:
+    # An invoice that lists an item twice needs a person, although each line matches.
+    clean = result.exception_type is ExceptionType.CLEAN
+    if result.exception_type is None or (clean and result.status == "needs_person"):
         return "Needs a person"
     return _TITLES[result.exception_type]
 

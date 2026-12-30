@@ -78,6 +78,14 @@ def test_a_readable_invoice_without_a_known_exception():
     assert row.title == "Needs a person"
 
 
+def test_an_item_billed_twice_does_not_look_clean():
+    """Each line matches on its own, so the exception type is still "clean"."""
+    kind = ExceptionType.CLEAN
+    row = case_row(_saved(status="needs_person", exception_type=kind, settlement=None).summary)
+    assert row.title == "Needs a person"
+    assert row.tab == "waiting" and row.contract_not_checked
+
+
 def test_a_clean_case_never_looks_checked():
     view = case_view(_saved(**CLEAN))
     assert view.row.tab == "clean" and view.row.contract_not_checked
