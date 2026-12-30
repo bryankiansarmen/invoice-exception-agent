@@ -27,6 +27,39 @@ services:
     volumes:
       - phoenix:/data
 
+  page:
+    build: ${INVOICE_REVIEW_WEB:-https://github.com/bryankiansarmen/invoice-review-web.git#8d71aeb4265698188529cee226fd6f4ebd659715}
+    ports:
+      # Nobody signs in, so only this computer can reach the page.
+      - "127.0.0.1:${PAGE_PORT:-3000}:3000"
+
+  # It shares the page's network, so it still listens on 127.0.0.1 only and has no port of its own.
+  server:
+    build: .
+    entrypoint: ["invoice-agent-server"]
+    network_mode: "service:page"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
+      INVOICE_AGENT_REVIEWER: ${INVOICE_AGENT_REVIEWER:-}
+      # The log shows local times.
+      TZ: ${TZ:-UTC}
+    depends_on:
+      db:
+        condition: service_healthy
+      page:
+        condition: service_started
+        restart: true
+    healthcheck:
+      # Both, because each is of no use without the other.
+      test:
+        - CMD
+        - python
+        - -c
+        - "from urllib.request import urlopen as get; get('http://127.0.0.1:3000'); get('http://127.0.0.1:8000/api/cases')"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
   # Not started by `docker compose up`. Use `docker compose run --rm app index`, for example.
   app:
     build: .
@@ -36,6 +69,9 @@ services:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
       OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
       FASTEMBED_CACHE_PATH: /models
+      INVOICE_AGENT_REVIEWER: ${INVOICE_AGENT_REVIEWER:-}
+      # The log shows local times.
+      TZ: ${TZ:-UTC}
     volumes:
       - ./data:/app/data
       - ./.replies:/app/.replies

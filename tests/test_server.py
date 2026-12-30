@@ -113,7 +113,7 @@ def test_a_database_that_is_off():
     response = _client(CaseStore(OFF)).get("/api/cases")
     assert response.status_code == 503
     assert response.json()["detail"] == (
-        "The database could not be used. Check that it runs with `docker compose up -d`, "
+        "The database could not be used. Check that it runs with `docker compose up -d db`, "
         "then reload the page to see what was saved."
     )
 

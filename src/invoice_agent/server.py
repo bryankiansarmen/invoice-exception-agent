@@ -109,7 +109,7 @@ def create_app(store: CaseStore, reviewer: str) -> FastAPI:
         _logger.error("%s", error)
         return _refusal(
             503,
-            "The database could not be used. Check that it runs with `docker compose up -d`, "
+            "The database could not be used. Check that it runs with `docker compose up -d db`, "
             "then reload the page to see what was saved.",
         )
 
