@@ -11,7 +11,7 @@ from invoice_agent.base import Record
 from invoice_agent.extraction import ExtractionError, extract_invoice
 from invoice_agent.llm import Model, Reply, TracedModel
 from invoice_agent.matching import Settlement, match_invoice, settle
-from invoice_agent.models import CaseRecords, ExceptionType
+from invoice_agent.models import CaseRecords, ExceptionType, Invoice
 from invoice_agent.money import format_php
 from invoice_agent.search import Search
 
@@ -25,6 +25,8 @@ class Result(Record):
     clause_id: str | None = None
     amended_by: str | None = None
     reason: str = ""
+    # None if it could not be read.
+    invoice: Invoice | None = None
     model_calls: int
     input_tokens: int
     output_tokens: int
@@ -54,7 +56,7 @@ def _run_case(
         return Result(case_id=case_id, status="needs_person", reason=str(error), **_usage(replies))
 
     match = match_invoice(invoice, records)
-    known = {"case_id": case_id, "exception_type": match.exception_type}
+    known = {"case_id": case_id, "exception_type": match.exception_type, "invoice": invoice}
     repeated = [sku for sku, n in Counter(line.sku for line in invoice.lines).items() if n > 1]
     if repeated:
         # Each line is compared with everything received, so the goods could be paid twice.

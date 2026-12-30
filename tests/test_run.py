@@ -75,6 +75,29 @@ def test_a_finding_without_evidence_needs_a_person():
     result, _ = _run(case, says(printed(case.invoice)), bad)
     assert result.status == "needs_person" and result.settlement is None
     assert "99.9" in result.reason and result.model_calls == 2
+    assert result.invoice == case.invoice
+
+
+def test_a_result_carries_the_invoice_that_was_read():
+    case, _ = _find("plain")
+    clean, _ = _run(case, says(printed(case.invoice)))
+    no_order, _ = _run(case.model_copy(update={"orders": ()}), says(printed(case.invoice)))
+    exception, _ = _find("no_clause")
+    proposed, _ = _run(exception, says(printed(exception.invoice)), NO_CLAUSE)
+    assert clean.invoice == no_order.invoice == case.invoice
+    assert proposed.invoice == exception.invoice
+
+
+def test_a_result_has_no_invoice_if_reading_failed():
+    case, _ = _find("plain")
+    result, _ = _run(case, says("nonsense"))
+    assert result.status == "needs_person" and result.invoice is None
+
+
+def test_a_result_survives_json():
+    case, _ = _find("no_clause")
+    result, _ = _run(case, says(printed(case.invoice)), NO_CLAUSE)
+    assert Result.model_validate_json(result.model_dump_json()) == result
 
 
 def test_a_model_failure_is_not_a_result():
@@ -143,3 +166,4 @@ def test_an_item_listed_twice_needs_a_person():
     result, _ = _run(case, says(printed(case.invoice)))
     assert result.status == "needs_person" and result.settlement is None
     assert invoice.lines[0].sku in result.reason and result.model_calls == 1
+    assert result.invoice == case.invoice

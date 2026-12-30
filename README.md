@@ -84,10 +84,10 @@ The amounts hardly changed, but the cost did. One prompt no longer needed to cor
 read about a third fewer tokens. The agent went from reading about 1.5 times as many tokens to about 2.4
 times. The size of the cost gap therefore depends a lot on the wording of the prompts.
 
-## Running the agent on one case
+## Checking one case
 
 ```
-> invoice-agent run case-001
+> invoice-agent run case-001 --method agent
 charge Fuel surcharge   billed PHP 4,575.00   allowed PHP 4,400.00
 Clause 6.3, as changed by Amendment 2
 Proposed total: PHP 4,843,328.00
@@ -98,7 +98,9 @@ Model calls: 5 (10,791 tokens in, 1,771 out)
    codes and quantities against the text of the PDF.
 2. The program compares the invoice with the order, the receipt and earlier invoices. A clean invoice
    stops here.
-3. If something does not match, the model searches the contract with read-only tools and names a clause.
+3. If something does not match, the model reads the contract and names a clause. By default it gets the
+   whole contract in one prompt, because that [scored at least as well](#why-use-an-agent-at-all) and
+   cost less. With `--method agent`, as above, it searches the contract with read-only tools.
    The program checks that the clause, dates and limit it gives are in the contract. It also checks
    that no amendment to that clause was missed.
 4. The program calculates the amount. The model never does arithmetic.
@@ -222,15 +224,22 @@ database from the next section:
 $env:TEST_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
 ```
 
-### Running the agent
+### Checking a case
 
-You need Docker, and a Gemini API key from Google AI Studio, in a project with billing turned off. Put
-the key in the `GEMINI_API_KEY` environment variable. Then:
+You need a Gemini API key from Google AI Studio, in a project with billing turned off. Put the key in the
+`GEMINI_API_KEY` environment variable. Then:
+
+```
+invoice-agent run case-001
+```
+
+This gives the model the whole contract in one prompt, and needs no database or search index. To use the
+agent instead, you also need Docker:
 
 ```
 docker compose up -d --wait    # starts PostgreSQL and Phoenix
 invoice-agent index            # stores the contracts for searching
-invoice-agent run case-001
+invoice-agent run case-001 --method agent
 ```
 
 The first `index` downloads the two search models, about 150 MB, to `.cache/invoice-agent` in your home
@@ -240,15 +249,13 @@ Google may use free-tier requests to improve its products, so send only syntheti
 saved in `.replies/`, and running the same case again uses them instead of sending new requests. The
 tests use no key and no outside service.
 
-To give the model the whole contract in one prompt instead, add `--method prompt`. It needs no database.
-
-To run the agent without a database, add `--search words`, which uses the old search.
+To run the agent without a database, add `--search words` as well, which uses the old search.
 
 To run the agent in Docker too, create the cases with `invoice-agent generate`, then:
 
 ```
 docker compose run --rm app index
-docker compose run --rm app run case-001
+docker compose run --rm app run case-001 --method agent
 ```
 
 ### Looking at a run
@@ -258,7 +265,7 @@ tool call. The app in Docker sends this by itself. Otherwise, set the address fi
 
 ```powershell
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = "http://127.0.0.1:6006"
-invoice-agent run case-001
+invoice-agent run case-001 --method agent
 ```
 
 Then open http://127.0.0.1:6006, choose the project `invoice-agent`, and open the trace named after the
@@ -283,7 +290,7 @@ database and the index, but no key.
 ### Options
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
-`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` and `--search`.
+`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` (default `prompt`) and `--search`.
 `score` takes `--held-back`, `--data`, `--out`, `--model` and `--replies`.
 `index` and `search-score` take `--data`, and `search-score` also takes `--out`. `index`, `search-score`,
 `run` and `score` take `--database`, or read the address from `DATABASE_URL`.

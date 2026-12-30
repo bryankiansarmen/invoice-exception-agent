@@ -75,23 +75,23 @@ def _parser() -> argparse.ArgumentParser:
     search_score.add_argument("--out", type=Path, default=Path("results"))
     search_score.set_defaults(run=_search_score)
 
-    run = commands.add_parser("run", help="check one invoice with the agent or one prompt")
+    run = commands.add_parser("run", help="check one invoice with one prompt or the agent")
     run.add_argument("case_id", metavar="CASE_ID", help="a development case, such as case-001")
     run.add_argument("--data", type=Path, default=Path("data"))
     run.add_argument("--model", default=_MODEL)
     run.add_argument("--replies", type=Path, default=Path(".replies"), help="saved model replies")
     run.add_argument(
         "--method",
-        choices=("agent", "prompt"),
-        default="agent",
-        help="an agent that searches the contract, or one prompt with the whole contract",
+        choices=("prompt", "agent"),
+        default="prompt",
+        help="one prompt with the whole contract (the default), or an agent that searches it",
     )
     run.add_argument(
         "--search",
         choices=("hybrid", "words"),
         default="hybrid",
         help="how the agent searches contracts: by keyword and meaning, or by shared words only "
-        "(no effect with --method prompt)",
+        "(only with --method agent)",
     )
     _add_database(run)
     run.set_defaults(run=_run)

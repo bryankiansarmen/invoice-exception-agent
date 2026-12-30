@@ -50,7 +50,8 @@ def run(dataset, tmp_path, monkeypatch):
         fake = FakeModel(replies)
         monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
         folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
-        return main(["run", case_id, *folders, *search]), fake
+        # The agent, unless a test asks for something else. The last `--method` wins.
+        return main(["run", case_id, *folders, "--method", "agent", *search]), fake
 
     return run
 
@@ -146,6 +147,18 @@ def test_run_with_one_prompt_needs_no_database(run, dataset, local_models, capsy
     options = ("--method", "prompt", "--database", OFF)
     code, fake = run(case.case_id, says(printed(case.invoice)), submit, search=options)
     assert code == 0 and "Proposed total: PHP" in capsys.readouterr().out
+    assert case.contract.clauses[0].text in fake.requests[-1].messages[0].text
+
+
+def test_run_uses_one_prompt_by_default(dataset, tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    case = _case(dataset, "dev", "no_clause")
+    submit = call("submit_finding", clause_id=None, reason="None fits.")
+    fake = FakeModel([says(printed(case.invoice)), submit])
+    monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
+    folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
+    code = main(["run", case.case_id, *folders, "--database", OFF])
+    assert code == 0
     assert case.contract.clauses[0].text in fake.requests[-1].messages[0].text
 
 
