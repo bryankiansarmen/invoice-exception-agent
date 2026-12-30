@@ -4,6 +4,7 @@ from typing import Literal
 
 from invoice_agent.base import Clause, Record
 from invoice_agent.cases import CaseSummary, LogEntry, SavedCase, Status
+from invoice_agent.emails import Email, draft_email
 from invoice_agent.matching import Difference
 from invoice_agent.models import Contract, ExceptionType
 from invoice_agent.money import format_php
@@ -60,6 +61,8 @@ class CaseView(Record):
     # The one that the proposal is based on.
     contract: Contract
     decision: Decision | None
+    # The draft to the supplier, if less than the billed total was approved.
+    email: Email | None
     log: tuple[str, ...]
 
 
@@ -85,17 +88,24 @@ def case_row(summary: CaseSummary) -> CaseRow:
 def case_view(saved: SavedCase) -> CaseView:
     result = saved.proposal.result
     contract = saved.proposal.records.contract
-    differences = result.settlement.differences if result.settlement else ()
+    found = result.settlement.differences if result.settlement else ()
+    differences = tuple(d.model_copy(update={"label": _readable(d.label)}) for d in found)
+    decision = _decision(saved)
+    email = None
+    if decision:
+        as_proposed = decision.action == "Approved"
+        email = draft_email(result, differences, saved.summary.amount, decision.reason, as_proposed)
     by_id = {clause.clause_id: clause for clause in contract.clauses}
     return CaseView(
         row=case_row(saved.summary),
         actions=_actions(saved),
-        differences=tuple(d.model_copy(update={"label": _readable(d.label)}) for d in differences),
+        differences=differences,
         clause_title=clause_title(result) if result.status == "proposed" else None,
         clauses=tuple(by_id[x] for x in (result.clause_id, result.amended_by) if x in by_id),
         reason=result.reason,
         contract=contract,
-        decision=_decision(saved),
+        decision=decision,
+        email=email,
         log=tuple(log_line(entry) for entry in saved.log),
     )
 

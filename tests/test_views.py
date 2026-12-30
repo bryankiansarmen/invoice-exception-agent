@@ -141,6 +141,21 @@ CLOSED = _saved("closed", log=[_entry("approved", amount=0, reason=""), _entry("
 REJECTED = _saved("rejected", log=[_entry("rejected", amount=None, reason="Not ours.")])
 
 
+def test_a_decided_case_has_an_email():
+    email = case_view(POSTED).email
+    assert "- Unit price SKU-1: billed PHP 100.00, allowed PHP 90.00\n" in email.body
+    assert email.note == ""
+    assert "Reason: Agreed." in case_view(EDITED).email.body
+    assert case_view(EDITED).email.note
+    assert case_view(CLOSED).email.subject == "Invoice INV-7: nothing to pay"
+    assert "Reason: Not ours." in case_view(REJECTED).email.body
+
+
+def test_a_case_without_a_decision_has_no_email():
+    assert case_view(_saved()).email is None
+    assert case_view(_saved("outdated", log=[_entry("outdated", proposal_id=1)])).email is None
+
+
 @pytest.mark.parametrize(
     "saved, action, amount, reason",
     [
