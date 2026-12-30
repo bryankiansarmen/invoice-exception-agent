@@ -11,18 +11,19 @@ from pathlib import Path
 
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
-from invoice_agent.cases import CaseError, CaseStore, CaseSummary, LogEntry, SavedCase
+from invoice_agent.cases import CaseError, CaseStore, CaseSummary, SavedCase
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
-from invoice_agent.money import format_php, parse_php
+from invoice_agent.money import amount_from_person, format_php
 from invoice_agent.run import Result, run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, SearchError
 from invoice_agent.search_scoring import is_long, score_search
 from invoice_agent.search_scoring import to_markdown as search_to_markdown
+from invoice_agent.settings import database_url, reviewer
 from invoice_agent.storage import (
     DatasetError,
     load_answers,
@@ -34,9 +35,8 @@ from invoice_agent.storage import (
 )
 from invoice_agent.tools import search_clauses
 from invoice_agent.tracing import start_tracing
+from invoice_agent.views import log_line, outcome
 
-# The database in compose.yaml.
-_DATABASE = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
 _MODEL = "gemini-3.5-flash-lite"
 
 
@@ -176,7 +176,7 @@ def _add_database(command: argparse.ArgumentParser) -> None:
     command.add_argument(
         "--database",
         metavar="URL",
-        default=os.environ.get("DATABASE_URL") or _DATABASE,
+        default=database_url(),
         help="PostgreSQL with pgvector (default: DATABASE_URL, or the one in compose.yaml)",
     )
 
@@ -370,60 +370,33 @@ def _case_lines(saved: SavedCase) -> list[str]:
             "The records changed after this proposal. "
             f"Run `invoice-agent process {saved.case_id}` to get a new one.",
         ]
-    return [*lines, "", "Log:", *(_log_line(entry) for entry in saved.log)]
-
-
-def _log_line(entry: LogEntry) -> str:
-    details = entry.details
-    parts = [f"{entry.at.astimezone():%Y-%m-%d %H:%M}  {entry.event}"]
-    if "proposal_id" in details:
-        parts.append(f"proposal {details['proposal_id']}")
-    amount = details.get("amount", details.get("payable"))
-    if amount is not None:
-        parts.append(format_php(amount))
-    if entry.event == "order_changed":
-        parts.append(
-            f"{details['order_number']}, {details['sku']}: "
-            f"{details['before']:,} to {details['after']:,}"
-        )
-    if entry.reviewer:
-        parts.append(f"by {entry.reviewer}")
-    if details.get("reason"):
-        parts.append(details["reason"])
-    return "  ".join(parts)
+    return [*lines, "", "Log:", *(log_line(entry) for entry in saved.log)]
 
 
 def _decide(args: argparse.Namespace) -> None:
     case_id, proposal_id = args.case_id, args.proposal
-    reviewer = os.environ.get("INVOICE_AGENT_REVIEWER", "").strip() or "reviewer"
+    name = reviewer()
     store = CaseStore(args.database)
     if args.approve:
         if args.reason:
             raise CommandError("An approval does not save a reason. Leave out --reason.")
-        status = store.approve(case_id, proposal_id, reviewer)
+        status = store.approve(case_id, proposal_id, name)
     elif args.reject:
-        status = store.reject(case_id, proposal_id, reviewer, args.reason)
+        status = store.reject(case_id, proposal_id, name, args.reason)
     else:
         amount = _amount(args.edit)
-        status = store.edit(case_id, proposal_id, reviewer, amount, args.reason)
+        status = store.edit(case_id, proposal_id, name, amount, args.reason)
+    text = outcome(status, store.load(case_id))
     if status == "outdated":
-        raise CommandError(
-            f"The records of {case_id} changed after the proposal, so nothing was posted. "
-            f"Run `invoice-agent process {case_id}` to get a new proposal."
-        )
-    if status == "posted":
-        # The log says what was really posted.
-        posted = store.load(case_id).log[-1].details["amount"]
-        print(f"{case_id}: posted {format_php(posted)}")
-    else:
-        print(f"{case_id}: {status}, nothing was posted")
+        raise CommandError(text)
+    print(text)
 
 
 def _amount(text: str) -> int:
     try:
-        return parse_php(text)
+        return amount_from_person(text)
     except ValueError as error:
-        raise CommandError(f"{text} is not an amount in pesos. Write it like 1,000.50.") from error
+        raise CommandError(str(error)) from error
 
 
 def _clear_cases(args: argparse.Namespace) -> None:

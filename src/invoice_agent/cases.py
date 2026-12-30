@@ -4,7 +4,7 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 import psycopg
 
@@ -17,6 +17,7 @@ from invoice_agent.run import Result
 
 Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
 _Action = Literal["approved", "edited", "rejected"]
+_ACTIONS = get_args(_Action)
 
 # JSON is read as text, so that pydantic checks it.
 _CASE = "SELECT status, records::text, pdf FROM invoice_agent.cases WHERE case_id = %s"
@@ -28,14 +29,25 @@ _LOG = """
 SELECT at, event, reviewer, details FROM invoice_agent.log WHERE case_id = %s ORDER BY log_id
 """
 _SUMMARIES = """
-SELECT DISTINCT ON (case_id) case_id, status, result::text
-FROM invoice_agent.cases JOIN invoice_agent.proposals USING (case_id)
-ORDER BY case_id, proposal_id DESC
+SELECT DISTINCT ON (c.case_id) c.case_id, c.status, p.proposal_id, p.result::text,
+    c.records::text <> p.records::text, d.amount
+FROM invoice_agent.cases c
+JOIN invoice_agent.proposals p ON p.case_id = c.case_id
+LEFT JOIN invoice_agent.decisions d ON d.case_id = c.case_id
+ORDER BY c.case_id, p.proposal_id DESC
 """
 
 
 class CaseError(Exception):
     """A case could not be saved, read or decided. The message is written for the user."""
+
+
+class NotSaved(CaseError):
+    """The case is not saved, or no case is."""
+
+
+class DatabaseProblem(CaseError):
+    """The database could not be used."""
 
 
 class Proposal(Record):
@@ -55,6 +67,17 @@ class LogEntry(Record):
     details: dict[str, Any]
 
 
+class CaseSummary(Record):
+    case_id: str
+    status: Status
+    # The latest proposal.
+    proposal_id: int
+    result: Result
+    needs_processing: bool
+    # What a person decided. None if nobody did yet, or if the invoice was rejected.
+    amount: int | None
+
+
 class SavedCase(Record):
     case_id: str
     status: Status
@@ -68,13 +91,19 @@ class SavedCase(Record):
 
     @property
     def needs_processing(self) -> bool:
-        return _needs_processing(self.status, self.records, self.proposal)
+        return _needs_processing(self.status, self.records != self.proposal.records)
 
-
-class CaseSummary(Record):
-    case_id: str
-    status: Status
-    result: Result
+    @property
+    def summary(self) -> CaseSummary:
+        amounts = [entry.details["amount"] for entry in self.log if entry.event in _ACTIONS]
+        return CaseSummary(
+            case_id=self.case_id,
+            status=self.status,
+            proposal_id=self.proposal.proposal_id,
+            result=self.proposal.result,
+            needs_processing=self.needs_processing,
+            amount=amounts[-1] if amounts else None,
+        )
 
 
 class OrderChange(Record):
@@ -130,8 +159,15 @@ class CaseStore:
         with self._connect() as connection:
             rows = connection.execute(_SUMMARIES).fetchall()
         return [
-            CaseSummary(case_id=case_id, status=status, result=Result.model_validate_json(result))
-            for case_id, status, result in rows
+            CaseSummary(
+                case_id=case_id,
+                status=status,
+                proposal_id=proposal_id,
+                result=Result.model_validate_json(result),
+                needs_processing=_needs_processing(status, changed),
+                amount=amount,
+            )
+            for case_id, status, proposal_id, result, changed, amount in rows
         ]
 
     def save_proposal(
@@ -149,7 +185,7 @@ class CaseStore:
             if not is_new:
                 status, on_file = _lock(connection, case_id)
                 latest = _latest_proposal(connection, case_id)
-                if not _needs_processing(status, on_file, latest):
+                if not _needs_processing(status, on_file != latest.records):
                     raise CaseError(f"{case_id} is already saved.")
                 if on_file != records:
                     raise CaseError(
@@ -293,13 +329,13 @@ class CaseStore:
             with psycopg.connect(self._url, connect_timeout=3) as connection:
                 yield connection
         except psycopg.errors.UndefinedTable as error:
-            raise CaseError("No cases are saved yet. Run `invoice-agent process` first.") from error
+            raise NotSaved("No cases are saved yet. Run `invoice-agent process` first.") from error
         except psycopg.Error as error:
-            raise CaseError(explain(error)) from error
+            raise DatabaseProblem(explain(error)) from error
 
 
-def _needs_processing(status: Status, records: CaseRecords, proposal: Proposal) -> bool:
-    return status == "outdated" or (status == "waiting" and records != proposal.records)
+def _needs_processing(status: Status, records_changed: bool) -> bool:
+    return status == "outdated" or (status == "waiting" and records_changed)
 
 
 def _lock(connection: psycopg.Connection, case_id: str) -> tuple[Status, CaseRecords]:
@@ -405,5 +441,5 @@ def _add_to_log(
     )
 
 
-def _not_saved(case_id: str) -> CaseError:
-    return CaseError(f"{case_id} is not saved. Run `invoice-agent process {case_id}` first.")
+def _not_saved(case_id: str) -> NotSaved:
+    return NotSaved(f"{case_id} is not saved. Run `invoice-agent process {case_id}` first.")

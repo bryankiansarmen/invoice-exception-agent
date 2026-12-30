@@ -9,6 +9,7 @@ description = "An agent that checks invoices against orders and contracts, with 
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi==0.170.5",
     "fastembed==0.10.0",
     "google-genai==3.12.0",
     "httpx==0.29.0",
@@ -22,6 +23,7 @@ dependencies = [
     "pydantic==2.14.4",
     "pypdf==7.4.2",
     "reportlab==5.2.0",
+    "uvicorn==0.58.0",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +34,7 @@ dev = [
 
 [project.scripts]
 invoice-agent = "invoice_agent.cli:main"
+invoice-agent-server = "invoice_agent.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
