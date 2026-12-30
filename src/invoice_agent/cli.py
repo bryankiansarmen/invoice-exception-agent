@@ -11,13 +11,13 @@ from pathlib import Path
 
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
-from invoice_agent.cases import CaseError, CaseStore
+from invoice_agent.cases import CaseError, CaseStore, CaseSummary, LogEntry, SavedCase
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
-from invoice_agent.money import format_php
+from invoice_agent.money import format_php, parse_php
 from invoice_agent.run import Result, run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, SearchError
@@ -131,6 +131,35 @@ def _parser() -> argparse.ArgumentParser:
     change_order.add_argument("case_id", metavar="CASE_ID")
     _add_database(change_order)
     change_order.set_defaults(run=_change_order)
+
+    cases = commands.add_parser("cases", help="list the saved cases, or show one")
+    cases.add_argument("case_id", metavar="CASE_ID", nargs="?")
+    _add_database(cases)
+    cases.set_defaults(run=_cases)
+
+    decide = commands.add_parser("decide", help="approve, edit or reject a proposal")
+    decide.add_argument("case_id", metavar="CASE_ID")
+    decide.add_argument(
+        "--proposal",
+        type=int,
+        required=True,
+        metavar="N",
+        help="the proposal number that `invoice-agent cases CASE_ID` shows",
+    )
+    action = decide.add_mutually_exclusive_group(required=True)
+    action.add_argument("--approve", action="store_true", help="post the proposed amount")
+    action.add_argument("--edit", metavar="AMOUNT", help="post this amount in pesos instead")
+    action.add_argument("--reject", action="store_true", help="post nothing")
+    decide.add_argument("--reason", default="", help="needed with --edit and --reject")
+    _add_database(decide)
+    decide.set_defaults(run=_decide)
+
+    clear_cases = commands.add_parser(
+        "clear-cases", help="delete the saved cases, decisions, postings and log"
+    )
+    clear_cases.add_argument("--yes", action="store_true", help="really delete them")
+    _add_database(clear_cases)
+    clear_cases.set_defaults(run=_clear_cases)
     return parser
 
 
@@ -275,8 +304,7 @@ def _process(args: argparse.Namespace) -> None:
                 ) from error
             print(f"{case_id}: {_outcome(result)}", flush=True)
     print(
-        f"Saved {len(files)} case{'' if len(files) == 1 else 's'}. "
-        f"{skipped} {'was' if skipped == 1 else 'were'} already saved."
+        f"Saved {_count(len(files))}. {skipped} {'was' if skipped == 1 else 'were'} already saved."
     )
 
 
@@ -294,6 +322,122 @@ def _change_order(args: argparse.Namespace) -> None:
         "The next approval will be refused, because the proposal is based on the old order. "
         f"Run `invoice-agent process {args.case_id}` to get a new one."
     )
+
+
+def _cases(args: argparse.Namespace) -> None:
+    store = CaseStore(args.database)
+    if args.case_id:
+        lines = _case_lines(store.load(args.case_id))
+    else:
+        lines = [_summary_line(summary) for summary in store.summaries()]
+    # As in `run`: a reason can quote the model.
+    sys.stdout.reconfigure(errors="replace")
+    print("\n".join(lines) or "No cases are saved yet. Run `invoice-agent process` first.")
+
+
+def _summary_line(summary: CaseSummary) -> str:
+    result = summary.result
+    billed = format_php(result.invoice.total) if result.invoice else "-"
+    proposed = format_php(result.settlement.payable) if result.settlement else "-"
+    line = (
+        f"{summary.case_id}  {summary.status:<8}  {result.exception_type or '-':<12}  "
+        f"billed {billed:>17}  proposed {proposed:>17}"
+    )
+    return line + _not_checked(summary.status, result)
+
+
+def _not_checked(status: str, result: Result) -> str:
+    """Say that a clean case still needs a look, because its contract was never read."""
+    unread = status == "waiting" and result.status == "clean"
+    return "  contract not checked" if unread else ""
+
+
+def _case_lines(saved: SavedCase) -> list[str]:
+    proposal = saved.proposal
+    result = proposal.result
+    lines = [
+        f"{saved.case_id}: {saved.status}{_not_checked(saved.status, result)}",
+        f"Proposal {proposal.proposal_id} ({proposal.method}, {proposal.model})",
+        "",
+        to_text(result),
+    ]
+    # The text of a case that needs a person already has the reason.
+    if result.reason and result.status != "needs_person":
+        lines.append(f"Reason: {result.reason}")
+    if saved.needs_processing:
+        lines += [
+            "",
+            "The records changed after this proposal. "
+            f"Run `invoice-agent process {saved.case_id}` to get a new one.",
+        ]
+    return [*lines, "", "Log:", *(_log_line(entry) for entry in saved.log)]
+
+
+def _log_line(entry: LogEntry) -> str:
+    details = entry.details
+    parts = [f"{entry.at.astimezone():%Y-%m-%d %H:%M}  {entry.event}"]
+    if "proposal_id" in details:
+        parts.append(f"proposal {details['proposal_id']}")
+    amount = details.get("amount", details.get("payable"))
+    if amount is not None:
+        parts.append(format_php(amount))
+    if entry.event == "order_changed":
+        parts.append(
+            f"{details['order_number']}, {details['sku']}: "
+            f"{details['before']:,} to {details['after']:,}"
+        )
+    if entry.reviewer:
+        parts.append(f"by {entry.reviewer}")
+    if details.get("reason"):
+        parts.append(details["reason"])
+    return "  ".join(parts)
+
+
+def _decide(args: argparse.Namespace) -> None:
+    case_id, proposal_id = args.case_id, args.proposal
+    reviewer = os.environ.get("INVOICE_AGENT_REVIEWER", "").strip() or "reviewer"
+    store = CaseStore(args.database)
+    if args.approve:
+        if args.reason:
+            raise CommandError("An approval does not save a reason. Leave out --reason.")
+        status = store.approve(case_id, proposal_id, reviewer)
+    elif args.reject:
+        status = store.reject(case_id, proposal_id, reviewer, args.reason)
+    else:
+        amount = _amount(args.edit)
+        status = store.edit(case_id, proposal_id, reviewer, amount, args.reason)
+    if status == "outdated":
+        raise CommandError(
+            f"The records of {case_id} changed after the proposal, so nothing was posted. "
+            f"Run `invoice-agent process {case_id}` to get a new proposal."
+        )
+    if status == "posted":
+        # The log says what was really posted.
+        posted = store.load(case_id).log[-1].details["amount"]
+        print(f"{case_id}: posted {format_php(posted)}")
+    else:
+        print(f"{case_id}: {status}, nothing was posted")
+
+
+def _amount(text: str) -> int:
+    try:
+        return parse_php(text)
+    except ValueError as error:
+        raise CommandError(f"{text} is not an amount in pesos. Write it like 1,000.50.") from error
+
+
+def _clear_cases(args: argparse.Namespace) -> None:
+    store = CaseStore(args.database)
+    if not args.yes:
+        raise CommandError(
+            f"This would delete {_count(len(store.summaries()))}, with all decisions, postings "
+            "and the log. Nothing was deleted. Add --yes to delete them."
+        )
+    print(f"Deleted {_count(store.clear())}, with all decisions, postings and the log.")
+
+
+def _count(cases: int) -> str:
+    return f"{cases} case{'' if cases == 1 else 's'}"
 
 
 def _score(args: argparse.Namespace) -> None:
