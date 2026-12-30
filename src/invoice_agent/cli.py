@@ -4,17 +4,21 @@ import argparse
 import json
 import os
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
 
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
+from invoice_agent.cases import CaseError, CaseStore
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
-from invoice_agent.run import run_case, to_text
+from invoice_agent.money import format_php
+from invoice_agent.run import Result, run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, SearchError
 from invoice_agent.search_scoring import is_long, score_search
@@ -44,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         args.run(args)
-    except (DatasetError, ModelError, SearchError, CommandError) as error:
+    except (DatasetError, ModelError, SearchError, CaseError, CommandError) as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -80,12 +84,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument("--data", type=Path, default=Path("data"))
     run.add_argument("--model", default=_MODEL)
     run.add_argument("--replies", type=Path, default=Path(".replies"), help="saved model replies")
-    run.add_argument(
-        "--method",
-        choices=("prompt", "agent"),
-        default="prompt",
-        help="one prompt with the whole contract (the default), or an agent that searches it",
-    )
+    _add_method(run)
     run.add_argument(
         "--search",
         choices=("hybrid", "words"),
@@ -112,7 +111,36 @@ def _parser() -> argparse.ArgumentParser:
         "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
     )
     compare_methods.set_defaults(run=_score)
+
+    process = commands.add_parser("process", help="save a proposal for each case, for a person")
+    process.add_argument(
+        "case_ids", metavar="CASE_ID", nargs="*", help="development cases (default: all of them)"
+    )
+    process.add_argument("--data", type=Path, default=Path("data"))
+    process.add_argument("--model", default=_MODEL)
+    process.add_argument(
+        "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
+    )
+    _add_method(process)
+    _add_database(process)
+    process.set_defaults(run=_process)
+
+    change_order = commands.add_parser(
+        "change-order", help="change a saved order, to see that its proposal is refused"
+    )
+    change_order.add_argument("case_id", metavar="CASE_ID")
+    _add_database(change_order)
+    change_order.set_defaults(run=_change_order)
     return parser
+
+
+def _add_method(command: argparse.ArgumentParser) -> None:
+    command.add_argument(
+        "--method",
+        choices=("prompt", "agent"),
+        default="prompt",
+        help="one prompt with the whole contract (the default), or an agent that searches it",
+    )
 
 
 def _add_database(command: argparse.ArgumentParser) -> None:
@@ -173,10 +201,7 @@ def _search_score(args: argparse.Namespace) -> None:
 
 
 def _run(args: argparse.Namespace) -> None:
-    if load_split(args.data, args.case_id) != "dev":
-        raise CommandError(
-            f"{args.case_id} is held back for the final score. Choose a development case."
-        )
+    _check_development(args.data, args.case_id)
     records, pdf = load_case_files(args.data, args.case_id)
     key = _gemini_key()
     # Checked before the first request, so that none is wasted if the search cannot be used.
@@ -187,15 +212,88 @@ def _run(args: argparse.Namespace) -> None:
     else:
         search = _clause_index(args).for_case(args.case_id, records.contract)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
-    stop_tracing = start_tracing(endpoint) if endpoint else lambda: None
-    try:
+    with _tracing():
         result = run_case(args.case_id, records, pdf, model, search)
         # A result can quote the model, and a Windows console cannot show every character.
         sys.stdout.reconfigure(errors="replace")
         print(to_text(result), flush=True)
+
+
+def _check_development(data: Path, case_id: str) -> None:
+    if load_split(data, case_id) != "dev":
+        raise CommandError(
+            f"{case_id} is held back for the final score. Choose a development case."
+        )
+
+
+@contextmanager
+def _tracing() -> Iterator[None]:
+    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
+    stop_tracing = start_tracing(endpoint) if endpoint else lambda: None
+    try:
+        yield
     finally:
         stop_tracing()  # Last, because it can take a few seconds if nothing receives the trace.
+
+
+def _process(args: argparse.Namespace) -> None:
+    case_ids = list(dict.fromkeys(args.case_ids))
+    for case_id in case_ids:
+        _check_development(args.data, case_id)
+    if not case_ids:
+        case_ids = [answer.case_id for answer in load_answers(args.data) if answer.split == "dev"]
+    key = _gemini_key()
+    store = CaseStore(args.database)
+    store.create_tables()
+    # Everything is read and checked before the first request, so that none is wasted.
+    files = {}
+    for case_id in case_ids:
+        saved = store.find(case_id)
+        if saved is None:
+            files[case_id] = load_case_files(args.data, case_id)
+        elif saved.needs_processing:
+            files[case_id] = saved.records, saved.pdf
+    searches = {}
+    if args.method == "agent" and files:
+        index = _clause_index(args)
+        searches = {
+            case_id: index.for_case(case_id, records.contract)
+            for case_id, (records, _) in files.items()
+        }
+    # The pace is inside, so that a saved reply does not wait.
+    model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
+    skipped = len(case_ids) - len(files)
+    with _tracing():
+        for done, (case_id, (records, pdf)) in enumerate(files.items(), start=skipped):
+            try:
+                result = run_case(case_id, records, pdf, model, searches.get(case_id))
+                store.save_proposal(records, pdf, result, args.method, args.model)
+            except (ModelError, SearchError, CaseError) as error:
+                raise CommandError(
+                    f"Stopped at {case_id}, after {done} of {len(case_ids)} cases. {error}\n"
+                    "Saved cases are kept. Run the same command again to continue."
+                ) from error
+            print(f"{case_id}: {_outcome(result)}", flush=True)
+    print(
+        f"Saved {len(files)} case{'' if len(files) == 1 else 's'}. "
+        f"{skipped} {'was' if skipped == 1 else 'were'} already saved."
+    )
+
+
+def _outcome(result: Result) -> str:
+    if result.settlement is None:
+        return "needs a person"
+    return f"{result.status} {format_php(result.settlement.payable)}"
+
+
+def _change_order(args: argparse.Namespace) -> None:
+    change = CaseStore(args.database).change_order(args.case_id)
+    print(
+        f"Order {change.order_number}, item {change.sku}: quantity changed from "
+        f"{change.before:,} to {change.after:,}.\n"
+        "The next approval will be refused, because the proposal is based on the old order. "
+        f"Run `invoice-agent process {args.case_id}` to get a new one."
+    )
 
 
 def _score(args: argparse.Namespace) -> None:

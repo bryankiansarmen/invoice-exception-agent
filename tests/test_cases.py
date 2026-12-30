@@ -7,7 +7,7 @@ from fakes import FakeEmbedder, FakeReranker
 from psycopg.rows import dict_row
 
 from invoice_agent.base import Clause
-from invoice_agent.cases import CaseError, CaseStore
+from invoice_agent.cases import CaseError, CaseStore, OrderChange
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import (
     CaseRecords,
@@ -542,3 +542,45 @@ def test_the_database_refuses_another_amount(store, database_url):
 def test_the_database_refuses_a_posting_for_a_rejected_case(store, database_url):
     _reject(store, _save(store))
     _post_directly(database_url, 100_800)
+
+
+def test_changing_an_order(store):
+    _save(store)
+    change = OrderChange(order_number="PO-1", sku="SKU-1", before=10, after=11)
+    assert store.change_order("case-001") == change
+    saved = store.load("case-001")
+    assert saved.records == _records(quantity=11) and saved.proposal.records == _records()
+    assert saved.status == "waiting" and saved.needs_processing
+    assert (saved.log[-1].event, saved.log[-1].details) == ("order_changed", change.model_dump())
+    assert _approve(store, saved) == "outdated"
+
+
+def test_the_order_that_the_invoice_names_is_changed(store):
+    first, *_ = _records().orders
+    named = first.model_copy(update={"number": "PO-2"})
+    records = _records().model_copy(update={"orders": (first, named)})
+    invoice = _invoice().model_copy(update={"order_number": "PO-2"})
+    _save(store, records=records, invoice=invoice)
+    assert store.change_order("case-001").order_number == "PO-2"
+    assert store.load("case-001").records.orders[0] == first
+
+
+@pytest.mark.parametrize("invoice", [None, _invoice().model_copy(update={"order_number": "PO-9"})])
+def test_the_first_order_is_changed_if_none_is_named(store, invoice):
+    _save(store, status="needs_person", settlement=None, invoice=invoice)
+    assert store.change_order("case-001").order_number == "PO-1"
+
+
+def test_a_case_without_orders_has_none_to_change(store):
+    _save(store, records=_records().model_copy(update={"orders": ()}))
+    with pytest.raises(CaseError, match="no order"):
+        store.change_order("case-001")
+
+
+@ACTIONS
+def test_a_decided_case_keeps_its_order(store, act):
+    saved = _save(store)
+    status = act(store, saved)
+    with pytest.raises(CaseError, match=f"is already {status}"):
+        store.change_order("case-001")
+    assert store.load("case-001").records == _records()

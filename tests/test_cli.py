@@ -8,8 +8,10 @@ import pytest
 from fakes import FakeEmbedder, FakeModel, FakeReranker, RightModel, call, printed, says
 
 from invoice_agent import cli
+from invoice_agent.cases import CaseStore
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError, PacedModel
+from invoice_agent.money import format_php
 from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 
@@ -360,3 +362,139 @@ def test_score_checks_everything_before_the_first_request(
         "old index": "invoice-agent index",
     }
     assert expected[problem] in capsys.readouterr().err
+
+
+@pytest.fixture
+def process(dataset, tmp_path, monkeypatch, local_models, database_url):
+    """Run the process command with a model that is always right, and return what it answered."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
+    cases, answers = load_cases(dataset), load_answers(dataset)
+
+    def process(*options, stop_after=None, database=database_url):
+        model = RightModel(cases, answers, stop_after)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
+        return main(["process", *options, *folders, "--database", database]), model.answered
+
+    return process
+
+
+@pytest.fixture
+def store(database_url):
+    return CaseStore(database_url)
+
+
+def test_process_saves_every_development_case(process, store, dataset, capsys):
+    code, _ = process()
+    out = capsys.readouterr().out
+    assert code == 0 and out.endswith("Saved 80 cases. 0 were already saved.\n")
+    development = {a.case_id for a in load_answers(dataset) if a.split == "dev"}
+    summaries = store.summaries()
+    assert len(development) == 80 and {s.case_id for s in summaries} == development
+    clean = next(s for s in summaries if s.result.status == "clean")
+    amount = format_php(clean.result.settlement.payable)
+    assert f"{clean.case_id}: clean {amount}\n" in out
+    assert re.search(r"^case-\d+: proposed PHP [\d,.]+$", out, re.MULTILINE)
+    saved = store.load(clean.case_id)
+    assert (saved.proposal.method, saved.proposal.model) == ("prompt", MODEL)
+
+
+def test_process_continues_where_it_stopped(process, store, capsys):
+    code, first = process(stop_after=5)
+    err = capsys.readouterr().err
+    done = len(store.summaries())
+    assert code == 2 and 0 < done <= 5
+    assert re.search(rf"^Stopped at case-\d+, after {done} of 80 cases\.", err)
+    assert "The free limit is used up." in err
+    assert "Saved cases are kept. Run the same command again to continue." in err
+
+    code, second = process()
+    assert code == 0 and len(set(first + second)) == len(first + second)
+    assert f"Saved {80 - done} cases. {done} were already saved." in capsys.readouterr().out
+
+
+def test_process_skips_saved_cases(process, capsys):
+    assert process()[0] == 0
+    capsys.readouterr()
+    code, answered = process()
+    assert code == 0 and answered == []
+    assert capsys.readouterr().out == "Saved 0 cases. 80 were already saved.\n"
+
+
+def test_process_takes_named_cases(process, store, dataset, capsys):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    assert process(case_id, case_id)[0] == 0
+    assert [s.case_id for s in store.summaries()] == [case_id]
+    assert "Saved 1 case. 0 were already saved." in capsys.readouterr().out
+
+
+def test_process_reports_a_case_that_needs_a_person(process, dataset, monkeypatch, capsys):
+    case_id = _case(dataset, "dev", "plain").case_id
+    monkeypatch.setattr(RightModel, "generate", lambda self, request: says("nonsense"))
+    assert process(case_id)[0] == 0
+    assert f"{case_id}: needs a person\n" in capsys.readouterr().out
+
+
+def test_process_refuses_a_held_back_case(process, store, dataset, capsys):
+    named = [_case(dataset, split, "plain").case_id for split in ("dev", "held_back")]
+    code, answered = process(*named)
+    assert code == 2 and answered == []
+    assert f"{named[1]} is held back" in capsys.readouterr().err
+    store.create_tables()
+    assert store.summaries() == []
+
+
+@pytest.mark.parametrize("problem", ["no key", "database off", "no index"])
+def test_process_checks_everything_before_the_first_request(process, problem, monkeypatch, capsys):
+    if problem == "no key":
+        monkeypatch.delenv("GEMINI_API_KEY")
+    options = ("--method", "agent") if problem == "no index" else ()
+    code, answered = process(*options, **({"database": OFF} if problem == "database off" else {}))
+    assert code == 2 and answered == []
+    expected = {
+        "no key": "GEMINI_API_KEY",
+        "database off": "docker compose up -d",
+        "no index": "invoice-agent index",
+    }
+    assert expected[problem] in capsys.readouterr().err
+
+
+def test_process_runs_a_changed_case_again(process, store, database_url, dataset, capsys):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    assert process(case_id)[0] == 0
+    old = store.load(case_id)
+    assert main(["change-order", case_id, "--database", database_url]) == 0
+    out = capsys.readouterr().out
+    named = old.proposal.result.invoice.order_number
+    (order,) = [order for order in old.records.orders if order.number == named]
+    quantity = order.lines[0].quantity
+    assert f"Order {named}, item {order.lines[0].sku}: " in out
+    assert f"from {quantity:,} to {quantity + 1:,}." in out
+    assert process(case_id)[0] == 0
+    new = store.load(case_id)
+    assert new.proposal.proposal_id != old.proposal.proposal_id
+    assert new.records != old.records
+    assert new.proposal.records == new.records and new.status == "waiting"
+
+
+def test_process_with_the_agent_searches_the_index(process, indexed, store, dataset):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    code, answered = process(case_id, "--method", "agent")
+    assert code == 0 and any("search_contract" in request for request in answered)
+    assert store.load(case_id).proposal.method == "agent"
+
+
+def test_change_order_leaves_the_dataset_alone(process, database_url, dataset):
+    case_id = _case(dataset, "dev", "plain").case_id
+    path = dataset / "cases" / case_id / "case.json"
+    before = path.read_bytes()
+    assert process(case_id)[0] == 0
+    assert main(["change-order", case_id, "--database", database_url]) == 0
+    assert path.read_bytes() == before
+
+
+def test_change_order_needs_a_saved_case(store, database_url, capsys):
+    store.create_tables()
+    assert main(["change-order", "case-001", "--database", database_url]) == 2
+    assert "invoice-agent process case-001" in capsys.readouterr().err

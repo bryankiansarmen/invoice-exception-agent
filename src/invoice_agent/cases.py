@@ -77,6 +77,13 @@ class CaseSummary(Record):
     result: Result
 
 
+class OrderChange(Record):
+    order_number: str
+    sku: str
+    before: int
+    after: int
+
+
 class CaseStore:
     def __init__(self, url: str):
         self._url = url
@@ -232,6 +239,40 @@ class CaseStore:
                 _add_to_log(connection, case_id, "posted", details, reviewer)
             _set_status(connection, case_id, status)
             return status
+
+    def change_order(self, case_id: str) -> OrderChange:
+        """Add 1 to the first quantity on the stored order, to show what an approval does then.
+
+        The status stays the same, because the approval has to notice the change by itself.
+        """
+        with self._connect() as connection:
+            status, records = _lock(connection, case_id)
+            if status not in ("waiting", "outdated"):
+                raise CaseError(f"{case_id} is already {status}, so its order stays as it is.")
+            if not records.orders:
+                raise CaseError(f"{case_id} has no order on file to change.")
+            invoice = _latest_proposal(connection, case_id).result.invoice
+            named = invoice.order_number if invoice else None
+            numbers = [order.number for order in records.orders]
+            position = numbers.index(named) if named in numbers else 0
+            order = records.orders[position]
+            first, *others = order.lines
+            more = first.model_copy(update={"quantity": first.quantity + 1})
+            orders = list(records.orders)
+            orders[position] = order.model_copy(update={"lines": (more, *others)})
+            changed = records.model_copy(update={"orders": tuple(orders)})
+            connection.execute(
+                "UPDATE invoice_agent.cases SET records = %s WHERE case_id = %s",
+                (changed.model_dump_json(), case_id),
+            )
+            change = OrderChange(
+                order_number=order.number,
+                sku=first.sku,
+                before=first.quantity,
+                after=more.quantity,
+            )
+            _add_to_log(connection, case_id, "order_changed", change.model_dump())
+            return change
 
     def clear(self) -> int:
         """Delete every case, decision, posting and log entry, and return how many cases."""
