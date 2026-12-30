@@ -128,9 +128,10 @@ four runs use the same ten. The results at the top replace this check.
 `process` saves a proposal for each development case in PostgreSQL. A person then decides:
 
 ```
-> invoice-agent process case-001
+> invoice-agent process
 case-001: proposed PHP 4,843,328.00
-Saved 1 case. 0 were already saved.
+...
+Saved 80 cases. 0 were already saved.
 
 > invoice-agent cases case-001
 case-001: waiting
@@ -332,9 +333,12 @@ invoice-agent cases case-001      # shows one, with its proposal number and log
 invoice-agent decide case-001 --proposal 1 --approve
 ```
 
-If `process` stops, for example at the daily limit, run it again. It skips the cases that are already
-saved. `process case-001` does one case. `invoice-agent clear-cases --yes` deletes all saved cases,
-decisions, postings and the log.
+`process` sends about 135 requests, or none if `score` has already saved the replies. If it stops, for
+example at the daily limit, run it again. It skips the cases that are already saved. `process case-001`
+does one case.
+
+`invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings and the log. Do this after
+generating a dataset with another seed, because `process` would otherwise skip the old cases.
 
 ### Looking at a run
 
