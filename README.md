@@ -4,21 +4,73 @@ This project will check supplier invoices against orders, goods receipts and con
 does not match, an AI agent will investigate and propose the correct amount, with the contract clause
 it relied on. A person will approve each exception before anything is posted.
 
-**Current stage: 2 of 4, in progress.** The agent can take one case from its PDF to a proposed amount.
-It has not been scored on the full set of cases yet, and there is no approval step.
+**Current stage: 2 of 4.** The agent can take a case from its PDF to a proposed amount, and it has been
+scored on all 120 cases. There is no approval step yet.
 
-## Baseline result
+## Results
 
-| Cases | Correct amount | Correct amount, contract needed | Correct type | False alarms |
-| --- | --- | --- | --- | --- |
-| Development | 57/80 (71.2%) | 8/31 (25.8%) | 75/80 (93.8%) | 0/20 (0.0%) |
-| Held back | 30/40 (75.0%) | 4/14 (28.6%) | 38/40 (95.0%) | 0/10 (0.0%) |
+Three methods were scored on the same cases:
 
-"False alarms" counts clean invoices that were flagged, so lower is better.
+- **Rules only:** pays the order price for the quantity received, adds 12% VAT and pays no extra
+  charges. It uses no model and does not read contracts.
+- **One prompt:** a Gemini model gets the whole contract at once.
+- **Agent:** the same model searches the contract and sees only the clauses it finds.
 
-The baseline does not read contracts. It pays the order price for the quantity received, adds 12% VAT,
-and pays no extra charges. It is usually right about what kind of mismatch it sees, but usually wrong
-about the amount when a contract clause decides it. That gap is what the agent has to close.
+One prompt and the agent use the same model, checks and arithmetic. Only the way they read the contract
+differs.
+
+**Held-back cases (40).** These were scored once, after the prompts and code were final, so this is the
+fairer result:
+
+| Method | Correct amount | Wrong amount | Sent to a person | Correct amount, contract needed | Tokens in per case | Seconds per case |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rules only | 30/40 (75.0%) | 10 | 0 | 4/14 (28.6%) | 0 | 0.0 |
+| One prompt | 37/40 (92.5%) | 2 | 1 | 11/14 (78.6%) | 4,205 | 7.4 |
+| Agent | 33/40 (82.5%) | 3 | 4 | 10/14 (71.4%) | 10,589 | 17.7 |
+
+**Development cases (80).** The prompts were written with these cases:
+
+| Method | Correct amount | Wrong amount | Sent to a person | Correct amount, contract needed | Tokens in per case | Seconds per case |
+| --- | --- | --- | --- | --- | --- | --- |
+| Rules only | 57/80 (71.2%) | 23 | 0 | 8/31 (25.8%) | 0 | 0.0 |
+| One prompt | 73/80 (91.2%) | 5 | 2 | 24/31 (77.4%) | 3,959 | 6.1 |
+| Agent | 69/80 (86.2%) | 5 | 6 | 24/31 (77.4%) | 9,691 | 14.5 |
+
+No method flagged a clean invoice. The full tables, with clauses, exception types and long contracts, are
+in [results/agent-held-back.md](results/agent-held-back.md) and [results/agent.md](results/agent.md).
+
+### Why use an agent at all?
+
+For these contracts, there is no reason to: one prompt with the whole contract was at least as accurate,
+and it was cheaper and faster.
+
+- **Amounts:** one prompt got more right in both sets, 37 against 33 and 73 against 69. Each gap is only
+  four cases, so this does not prove that it is more accurate. The agent showed no advantage.
+- **Clauses:** one prompt named the right clause in 11 of 14 held-back cases, and the agent in 10. In
+  development, both named 24 of 31.
+- **Cost:** the agent read about 2.5 times as many tokens and took about 2.4 times as long.
+- **Long contracts:** the agent still read about twice as many tokens for each exception, and got one
+  fewer amount right in each set.
+
+One prompt reads about twice as much for a long contract as for an ordinary one, while the agent reads
+at most a quarter more. The agent might therefore become cheaper with contracts much longer than these. That
+has not been tested.
+
+Where the contract decides the amount, both methods got more than twice as many cases right as the rules.
+
+### What still goes wrong
+
+These are the failures in the development cases:
+
+- **Tax exemptions (5 cases, both methods).** The invoice matches the order, so it looks clean and the
+  contract is never read. These are the only wrong amounts for either method.
+- **Searching for too long (5 cases, agent).** The model keeps searching until it runs out of replies,
+  mostly when no clause applies. The case goes to a person.
+- **Old values (2 cases for one prompt, 1 for the agent).** The model names the right amendment but gives
+  the limit or date from before it. The program's checks caught all three and sent them to a person.
+
+The prompts were changed once after the first full development run. That changed little: one prompt went
+from 74 to 73 correct amounts, and the agent from 68 to 69. The table shows the second run.
 
 ## Running the agent on one case
 
@@ -43,8 +95,8 @@ If a check fails, or the model has no usable answer after 8 replies, the case go
 
 ### First check on ten cases
 
-I chose ten development cases before running any of them, and compared the amount, exception type,
-clause and amendment with the answers.
+Before the full scores, I used ten development cases to check that the agent worked. I chose them before
+running any of them, and compared the amount, exception type, clause and amendment with the answers.
 
 | Run | All four correct | Model calls |
 | --- | --- | --- |
@@ -53,11 +105,8 @@ clause and amendment with the answers.
 | After stricter checks from a code review | 10/10 | 50 |
 | With the new contract search, and long contracts in three of the ten cases | 10/10 | 52 |
 
-Both misses were cases that no clause covers. The model kept searching until it ran out of replies, so
-they went to a person with no amount proposed. The prompt now tells it when to stop searching.
-
-This is a check that the agent works, not a score. The prompt was changed after seeing these cases,
-and all four runs use the same ten. The next step is to score the agent on all 120 cases.
+These ten cases made the agent look better than it is. The prompt was changed after seeing them, and all
+four runs use the same ten. The results at the top replace this check.
 
 ## Contract search
 
@@ -128,11 +177,13 @@ folder. The same seed always produces the same cases.
 - These scores do not show accuracy on real invoices.
 - 40 held-back cases is a small sample, so a few cases can move a percentage a lot.
 - Each case has at most one planted error. Real invoices can have several.
-- The baseline reads structured JSON, not the PDFs, so reading errors are not measured yet.
+- The rules read structured data, not the PDFs. One prompt and the agent read the PDFs, so only they can
+  make reading errors.
+- Each case was run once with each method. A model can answer differently another time.
+- Only one model was tested. Another model could change the comparison.
 - The contracts are still built from templates. Real contracts vary far more in wording and structure.
-- The longest contract is about 4,200 words, so a whole contract still fits in one prompt. An agent
-  that searches the contract may not beat a single prompt that contains all of it. A later step will
-  compare the two.
+- The longest contract is about 4,200 words, so a whole contract fits in one prompt. The comparison says
+  nothing about contracts that do not fit.
 
 ## Setup
 
@@ -148,7 +199,7 @@ On macOS or Linux, activate with `source .venv/bin/activate` instead.
 
 ```
 invoice-agent generate    # writes 120 cases to data/
-invoice-agent baseline    # scores them and writes results/
+invoice-agent baseline    # scores the rules and writes results/
 pytest
 ```
 
@@ -165,8 +216,8 @@ You need Docker, and a Gemini API key from Google AI Studio, in a project with b
 the key in the `GEMINI_API_KEY` environment variable. Then:
 
 ```
-docker compose up -d      # starts PostgreSQL and Phoenix
-invoice-agent index       # stores the contracts for searching
+docker compose up -d --wait    # starts PostgreSQL and Phoenix
+invoice-agent index            # stores the contracts for searching
 invoice-agent run case-001
 ```
 
@@ -176,6 +227,8 @@ folder. Set `FASTEMBED_CACHE_PATH` to use another folder. Run `index` again afte
 Google may use free-tier requests to improve its products, so send only synthetic data. Replies are
 saved in `.replies/`, and running the same case again uses them instead of sending new requests. The
 tests use no key and no outside service.
+
+To give the model the whole contract in one prompt instead, add `--method prompt`. It needs no database.
 
 To run the agent without a database, add `--search words`, which uses the old search.
 
@@ -202,12 +255,23 @@ invoice fields and contract clauses.
 
 ### Measuring
 
+`invoice-agent score` runs the three methods on the 80 development cases and writes `results/agent.md`. It
+needs the database, the index and the key.
+
+- It sends about 400 to 480 requests. The free limit was 500 a day when this was written, so check yours
+  in Google AI Studio.
+- If it stops, for example at the daily limit, run the same command again. It continues from the saved
+  replies.
+- `invoice-agent score --held-back` scores the 40 held-back cases, with about 200 to 240 requests. It can
+  be done only once: the command refuses to run if the result already exists.
+
 `invoice-agent search-score` measures the contract search and writes `results/search.md`. It needs the
 database and the index, but no key.
 
 ### Options
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
-`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies` and `--search`.
-`index` and `search-score` take `--data`, and `search-score` also takes `--out`. `index`, `search-score`
-and `run` take `--database`, or read the address from `DATABASE_URL`.
+`run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` and `--search`.
+`score` takes `--held-back`, `--data`, `--out`, `--model` and `--replies`.
+`index` and `search-score` take `--data`, and `search-score` also takes `--out`. `index`, `search-score`,
+`run` and `score` take `--database`, or read the address from `DATABASE_URL`.
