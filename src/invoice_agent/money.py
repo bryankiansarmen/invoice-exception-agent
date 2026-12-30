@@ -28,3 +28,11 @@ def parse_php(text: str) -> int:
         raise ValueError(f"{text!r} is not an amount in pesos")
     pesos, centavos = found.groups(default="0")
     return int(pesos.replace(",", "")) * 100 + int(centavos)
+
+
+def amount_from_person(text: str) -> int:
+    """`parse_php`, with an error message that says how to write an amount."""
+    try:
+        return parse_php(text)
+    except ValueError as error:
+        raise ValueError(f"{text} is not an amount in pesos. Write it like 1,000.50.") from error
