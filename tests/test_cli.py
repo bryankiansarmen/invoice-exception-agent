@@ -8,8 +8,13 @@ import pytest
 from fakes import FakeEmbedder, FakeModel, FakeReranker, RightModel, call, printed, says
 
 from invoice_agent import cli
+from invoice_agent.cases import CaseStore
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError, PacedModel
+from invoice_agent.matching import Settlement
+from invoice_agent.models import ExceptionType
+from invoice_agent.money import format_php
+from invoice_agent.run import Result
 from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 
@@ -50,7 +55,8 @@ def run(dataset, tmp_path, monkeypatch):
         fake = FakeModel(replies)
         monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
         folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
-        return main(["run", case_id, *folders, *search]), fake
+        # The agent, unless a test asks for something else. The last `--method` wins.
+        return main(["run", case_id, *folders, "--method", "agent", *search]), fake
 
     return run
 
@@ -146,6 +152,18 @@ def test_run_with_one_prompt_needs_no_database(run, dataset, local_models, capsy
     options = ("--method", "prompt", "--database", OFF)
     code, fake = run(case.case_id, says(printed(case.invoice)), submit, search=options)
     assert code == 0 and "Proposed total: PHP" in capsys.readouterr().out
+    assert case.contract.clauses[0].text in fake.requests[-1].messages[0].text
+
+
+def test_run_uses_one_prompt_by_default(dataset, tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    case = _case(dataset, "dev", "no_clause")
+    submit = call("submit_finding", clause_id=None, reason="None fits.")
+    fake = FakeModel([says(printed(case.invoice)), submit])
+    monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
+    folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
+    code = main(["run", case.case_id, *folders, "--database", OFF])
+    assert code == 0
     assert case.contract.clauses[0].text in fake.requests[-1].messages[0].text
 
 
@@ -347,3 +365,301 @@ def test_score_checks_everything_before_the_first_request(
         "old index": "invoice-agent index",
     }
     assert expected[problem] in capsys.readouterr().err
+
+
+@pytest.fixture
+def process(dataset, tmp_path, monkeypatch, local_models, database_url):
+    """Run the process command with a model that is always right, and return what it answered."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
+    cases, answers = load_cases(dataset), load_answers(dataset)
+
+    def process(*options, stop_after=None, database=database_url):
+        model = RightModel(cases, answers, stop_after)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
+        return main(["process", *options, *folders, "--database", database]), model.answered
+
+    return process
+
+
+@pytest.fixture
+def store(database_url):
+    return CaseStore(database_url)
+
+
+def test_process_saves_every_development_case(process, store, dataset, capsys):
+    code, _ = process()
+    out = capsys.readouterr().out
+    assert code == 0 and out.endswith("Saved 80 cases. 0 were already saved.\n")
+    development = {a.case_id for a in load_answers(dataset) if a.split == "dev"}
+    summaries = store.summaries()
+    assert len(development) == 80 and {s.case_id for s in summaries} == development
+    clean = next(s for s in summaries if s.result.status == "clean")
+    amount = format_php(clean.result.settlement.payable)
+    assert f"{clean.case_id}: clean {amount}\n" in out
+    assert re.search(r"^case-\d+: proposed PHP [\d,.]+$", out, re.MULTILINE)
+    saved = store.load(clean.case_id)
+    assert (saved.proposal.method, saved.proposal.model) == ("prompt", MODEL)
+
+
+def test_process_continues_where_it_stopped(process, store, capsys):
+    code, first = process(stop_after=5)
+    err = capsys.readouterr().err
+    done = len(store.summaries())
+    assert code == 2 and 0 < done <= 5
+    assert re.search(rf"^Stopped at case-\d+, after {done} of 80 cases\.", err)
+    assert "The free limit is used up." in err
+    assert "Saved cases are kept. Run the same command again to continue." in err
+
+    code, second = process()
+    assert code == 0 and len(set(first + second)) == len(first + second)
+    assert f"Saved {80 - done} cases. {done} were already saved." in capsys.readouterr().out
+
+
+def test_process_skips_saved_cases(process, capsys):
+    assert process()[0] == 0
+    capsys.readouterr()
+    code, answered = process()
+    assert code == 0 and answered == []
+    assert capsys.readouterr().out == "Saved 0 cases. 80 were already saved.\n"
+
+
+def test_process_takes_named_cases(process, store, dataset, capsys):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    assert process(case_id, case_id)[0] == 0
+    assert [s.case_id for s in store.summaries()] == [case_id]
+    assert "Saved 1 case. 0 were already saved." in capsys.readouterr().out
+
+
+def test_process_reports_a_case_that_needs_a_person(process, dataset, monkeypatch, capsys):
+    case_id = _case(dataset, "dev", "plain").case_id
+    monkeypatch.setattr(RightModel, "generate", lambda self, request: says("nonsense"))
+    assert process(case_id)[0] == 0
+    assert f"{case_id}: needs a person\n" in capsys.readouterr().out
+
+
+def test_process_refuses_a_held_back_case(process, store, dataset, capsys):
+    named = [_case(dataset, split, "plain").case_id for split in ("dev", "held_back")]
+    code, answered = process(*named)
+    assert code == 2 and answered == []
+    assert f"{named[1]} is held back" in capsys.readouterr().err
+    store.create_tables()
+    assert store.summaries() == []
+
+
+@pytest.mark.parametrize("problem", ["no key", "database off", "no index"])
+def test_process_checks_everything_before_the_first_request(process, problem, monkeypatch, capsys):
+    if problem == "no key":
+        monkeypatch.delenv("GEMINI_API_KEY")
+    options = ("--method", "agent") if problem == "no index" else ()
+    code, answered = process(*options, **({"database": OFF} if problem == "database off" else {}))
+    assert code == 2 and answered == []
+    expected = {
+        "no key": "GEMINI_API_KEY",
+        "database off": "docker compose up -d",
+        "no index": "invoice-agent index",
+    }
+    assert expected[problem] in capsys.readouterr().err
+
+
+def test_process_runs_a_changed_case_again(process, store, database_url, dataset, capsys):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    assert process(case_id)[0] == 0
+    old = store.load(case_id)
+    assert main(["change-order", case_id, "--database", database_url]) == 0
+    out = capsys.readouterr().out
+    named = old.proposal.result.invoice.order_number
+    (order,) = [order for order in old.records.orders if order.number == named]
+    quantity = order.lines[0].quantity
+    assert f"Order {named}, item {order.lines[0].sku}: " in out
+    assert f"from {quantity:,} to {quantity + 1:,}." in out
+    assert process(case_id)[0] == 0
+    new = store.load(case_id)
+    assert new.proposal.proposal_id != old.proposal.proposal_id
+    assert new.records != old.records
+    assert new.proposal.records == new.records and new.status == "waiting"
+
+
+def test_process_with_the_agent_searches_the_index(process, indexed, store, dataset):
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    code, answered = process(case_id, "--method", "agent")
+    assert code == 0 and any("search_contract" in request for request in answered)
+    assert store.load(case_id).proposal.method == "agent"
+
+
+def test_change_order_leaves_the_dataset_alone(process, database_url, dataset):
+    case_id = _case(dataset, "dev", "plain").case_id
+    path = dataset / "cases" / case_id / "case.json"
+    before = path.read_bytes()
+    assert process(case_id)[0] == 0
+    assert main(["change-order", case_id, "--database", database_url]) == 0
+    assert path.read_bytes() == before
+
+
+def test_change_order_needs_a_saved_case(store, database_url, capsys):
+    store.create_tables()
+    assert main(["change-order", "case-001", "--database", database_url]) == 2
+    assert "invoice-agent process case-001" in capsys.readouterr().err
+
+
+def _result(case_id, **changes):
+    values = {
+        "case_id": case_id,
+        "status": "proposed",
+        "exception_type": ExceptionType.CHARGE,
+        "settlement": Settlement(payable=100_800, differences=()),
+        "clause_id": "6.3",
+        "reason": "The cap applies.",
+        "model_calls": 2,
+        "input_tokens": 200,
+        "output_tokens": 20,
+        "model_seconds": 1.5,
+    }
+    return Result(**values | changes)
+
+
+@pytest.fixture
+def save(store, dataset, monkeypatch):
+    """Save a case with a result made by hand. Its billed total is PHP 1,120.00."""
+    monkeypatch.delenv("INVOICE_AGENT_REVIEWER", raising=False)
+    store.create_tables()
+    case = _case(dataset, "dev", "plain")
+
+    def save(case_id="case-001", **changes):
+        invoice = case.invoice.model_copy(update={"number": f"INV-{case_id}", "total": 112_000})
+        result = _result(case_id, **{"invoice": invoice} | changes)
+        store.save_proposal(case.records, b"%PDF", result, "prompt", "fake")
+        return store.load(case_id)
+
+    return save
+
+
+@pytest.fixture
+def command(database_url, capsys):
+    """Run a command on the test database, and return its code, output and errors."""
+
+    def command(*arguments):
+        code = main([*arguments, "--database", database_url])
+        return code, *capsys.readouterr()
+
+    return command
+
+
+def _decide(command, saved, *options):
+    number = str(saved.proposal.proposal_id)
+    return command("decide", saved.case_id, "--proposal", number, *options)
+
+
+def test_cases_lists_every_case(save, command):
+    save("case-001")
+    save("case-002", status="clean", exception_type=ExceptionType.CLEAN, reason="")
+    save("case-003", status="needs_person", settlement=None, exception_type=None, invoice=None)
+    code, out, _ = command("cases")
+    first, second, third = out.splitlines()
+    assert code == 0
+    for part in ("case-001", "waiting", "charge", "PHP 1,120.00", "PHP 1,008.00"):
+        assert part in first
+    assert "clean" in second and "contract not checked" in second
+    assert "contract not checked" not in first + third
+    assert third.split() == ["case-003", "waiting", "-", "billed", "-", "proposed", "-"]
+
+
+def test_a_decided_clean_case_is_not_marked(save, command):
+    saved = save(status="clean", exception_type=ExceptionType.CLEAN)
+    assert _decide(command, saved, "--approve")[0] == 0
+    _, out, _ = command("cases")
+    assert "posted" in out and "contract not checked" not in out
+
+
+def test_cases_says_if_there_are_none(store, command):
+    store.create_tables()
+    code, out, _ = command("cases")
+    assert code == 0 and "invoice-agent process" in out
+
+
+def test_cases_shows_one_case(save, command):
+    saved = save()
+    _decide(command, saved, "--edit", "1,000", "--reason", "Agreed by phone.")
+    code, out, _ = command("cases", "case-001")
+    assert code == 0 and "case-001: posted" in out
+    assert f"Proposal {saved.proposal.proposal_id}" in out
+    assert "Clause 6.3" in out and "The cap applies." in out
+    for part in ("proposed", "edited", "Agreed by phone.", "PHP 1,000.00", "reviewer"):
+        assert part in out
+
+
+def test_cases_marks_one_clean_case(save, command):
+    save(status="clean", exception_type=ExceptionType.CLEAN, reason="")
+    assert "contract not checked" in command("cases", "case-001")[1]
+
+
+def test_cases_says_that_a_case_needs_processing(save, command):
+    save()
+    command("change-order", "case-001")
+    assert "invoice-agent process case-001" in command("cases", "case-001")[1]
+
+
+def test_decide_approves_edits_and_rejects(save, command, store):
+    code, out, _ = _decide(command, save("case-001"), "--approve")
+    assert code == 0 and "case-001: posted PHP 1,008.00" in out
+    edited = save("case-002")
+    code, out, _ = _decide(command, edited, "--edit", "1,000.50", "--reason", "Agreed.")
+    assert code == 0 and "case-002: posted PHP 1,000.50" in out
+    assert store.load("case-002").log[-1].details["amount"] == 100_050
+    code, out, _ = _decide(command, save("case-003"), "--reject", "--reason", "Not ours.")
+    assert code == 0 and "case-003: rejected, nothing was posted" in out
+    zero = save("case-004", settlement=Settlement(payable=0, differences=()))
+    code, out, _ = _decide(command, zero, "--approve")
+    assert code == 0 and "case-004: closed, nothing was posted" in out
+
+
+def test_decide_uses_the_reviewer_setting(save, command, store, monkeypatch):
+    monkeypatch.setenv("INVOICE_AGENT_REVIEWER", "Ana")
+    _decide(command, save("case-001"), "--approve")
+    assert store.load("case-001").log[-1].reviewer == "Ana"
+    monkeypatch.setenv("INVOICE_AGENT_REVIEWER", " ")
+    _decide(command, save("case-002"), "--approve")
+    assert store.load("case-002").log[-1].reviewer == "reviewer"
+
+
+@pytest.mark.parametrize("amount", ["12.345", "-5"])
+def test_decide_refuses_a_bad_amount(save, command, store, amount):
+    code, _, err = _decide(command, save(), f"--edit={amount}", "--reason", "Agreed.")
+    assert code == 2 and "not an amount in pesos" in err
+    assert store.load("case-001").status == "waiting"
+
+
+def test_decide_refuses_a_reason_that_would_be_lost(save, command, store):
+    code, _, err = _decide(command, save(), "--approve", "--reason", "Looks fine.")
+    assert code == 2 and "--reason" in err
+    assert store.load("case-001").status == "waiting"
+
+
+def test_decide_explains_changed_records(save, command, store):
+    saved = save()
+    command("change-order", "case-001")
+    code, _, err = _decide(command, saved, "--approve")
+    assert code == 2 and "nothing was posted" in err
+    assert "invoice-agent process case-001" in err
+    assert store.load("case-001").status == "outdated"
+
+
+def test_clear_cases_needs_yes(save, command, store):
+    save()
+    code, _, err = command("clear-cases")
+    assert code == 2 and "--yes" in err and "1 case" in err
+    assert store.load("case-001").status == "waiting"
+    code, out, _ = command("clear-cases", "--yes")
+    assert code == 0 and "Deleted 1 case" in out
+    store.create_tables()
+    assert store.summaries() == []
+
+
+def test_a_saved_reason_the_console_cannot_show_is_printed(save, database_url, monkeypatch):
+    save(reason="\u4e00 fits.")
+    console = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", console)
+    code = main(["cases", "case-001", "--database", database_url])
+    console.flush()
+    assert code == 0 and b"? fits." in console.buffer.getvalue()

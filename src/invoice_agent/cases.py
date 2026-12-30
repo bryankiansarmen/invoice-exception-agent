@@ -1,0 +1,409 @@
+"""Saved cases. The model proposes an amount, and only a person's decision can post one."""
+
+import json
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from typing import Any, Literal
+
+import psycopg
+
+from invoice_agent.base import Record
+from invoice_agent.case_tables import CREATE, DROP
+from invoice_agent.database import explain
+from invoice_agent.models import CaseRecords, Invoice
+from invoice_agent.money import format_php
+from invoice_agent.run import Result
+
+Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
+_Action = Literal["approved", "edited", "rejected"]
+
+# JSON is read as text, so that pydantic checks it.
+_CASE = "SELECT status, records::text, pdf FROM invoice_agent.cases WHERE case_id = %s"
+_LATEST = """
+SELECT proposal_id, method, model, created_at, records::text, result::text
+FROM invoice_agent.proposals WHERE case_id = %s ORDER BY proposal_id DESC LIMIT 1
+"""
+_LOG = """
+SELECT at, event, reviewer, details FROM invoice_agent.log WHERE case_id = %s ORDER BY log_id
+"""
+_SUMMARIES = """
+SELECT DISTINCT ON (case_id) case_id, status, result::text
+FROM invoice_agent.cases JOIN invoice_agent.proposals USING (case_id)
+ORDER BY case_id, proposal_id DESC
+"""
+
+
+class CaseError(Exception):
+    """A case could not be saved, read or decided. The message is written for the user."""
+
+
+class Proposal(Record):
+    proposal_id: int
+    method: str
+    model: str
+    created_at: datetime
+    # What the proposal was based on.
+    records: CaseRecords
+    result: Result
+
+
+class LogEntry(Record):
+    at: datetime
+    event: str
+    reviewer: str | None
+    details: dict[str, Any]
+
+
+class SavedCase(Record):
+    case_id: str
+    status: Status
+    # What is on file now.
+    records: CaseRecords
+    pdf: bytes
+    # The latest one.
+    proposal: Proposal
+    # Oldest first.
+    log: tuple[LogEntry, ...]
+
+    @property
+    def needs_processing(self) -> bool:
+        return _needs_processing(self.status, self.records, self.proposal)
+
+
+class CaseSummary(Record):
+    case_id: str
+    status: Status
+    result: Result
+
+
+class OrderChange(Record):
+    order_number: str
+    sku: str
+    before: int
+    after: int
+
+
+class CaseStore:
+    def __init__(self, url: str):
+        self._url = url
+
+    def create_tables(self) -> None:
+        """Safe to repeat. Saved cases stay as they are."""
+        with self._connect() as connection:
+            # One program at a time, because two cannot create the same schema at once.
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext('invoice_agent.cases'))")
+            # CREATE locks tables that exist too, which can deadlock with a decision.
+            (table,) = connection.execute("SELECT to_regclass('invoice_agent.cases')").fetchone()
+            if table is None:
+                connection.execute(CREATE)
+
+    def find(self, case_id: str) -> SavedCase | None:
+        with self._connect() as connection:
+            # All three queries see the same moment, even if someone decides the case meanwhile.
+            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            row = connection.execute(_CASE, (case_id,)).fetchone()
+            if row is None:
+                return None
+            status, records, pdf = row
+            entries = connection.execute(_LOG, (case_id,)).fetchall()
+            return SavedCase(
+                case_id=case_id,
+                status=status,
+                records=CaseRecords.model_validate_json(records),
+                pdf=pdf,
+                proposal=_latest_proposal(connection, case_id),
+                log=tuple(
+                    LogEntry(at=at, event=event, reviewer=reviewer, details=details)
+                    for at, event, reviewer, details in entries
+                ),
+            )
+
+    def load(self, case_id: str) -> SavedCase:
+        saved = self.find(case_id)
+        if saved is None:
+            raise _not_saved(case_id)
+        return saved
+
+    def summaries(self) -> list[CaseSummary]:
+        """Every case by ID, without what makes a case large."""
+        with self._connect() as connection:
+            rows = connection.execute(_SUMMARIES).fetchall()
+        return [
+            CaseSummary(case_id=case_id, status=status, result=Result.model_validate_json(result))
+            for case_id, status, result in rows
+        ]
+
+    def save_proposal(
+        self, records: CaseRecords, pdf: bytes, result: Result, method: str, model: str
+    ) -> None:
+        """Save what was proposed from these records, unless they changed in the meantime."""
+        case_id = result.case_id
+        stored = records.model_dump_json()
+        with self._connect() as connection:
+            is_new = connection.execute(
+                "INSERT INTO invoice_agent.cases (case_id, status, records, pdf) "
+                "VALUES (%s, 'waiting', %s, %s) ON CONFLICT DO NOTHING",
+                (case_id, stored, pdf),
+            ).rowcount
+            if not is_new:
+                status, on_file = _lock(connection, case_id)
+                latest = _latest_proposal(connection, case_id)
+                if not _needs_processing(status, on_file, latest):
+                    raise CaseError(f"{case_id} is already saved.")
+                if on_file != records:
+                    raise CaseError(
+                        f"The records of {case_id} changed while it was being processed. "
+                        "Run `invoice-agent process` again."
+                    )
+                _set_status(connection, case_id, "waiting")
+            (proposal_id,) = connection.execute(
+                "INSERT INTO invoice_agent.proposals (case_id, method, model, records, result) "
+                "VALUES (%s, %s, %s, %s, %s) RETURNING proposal_id",
+                (case_id, method, model, stored, result.model_dump_json()),
+            ).fetchone()
+            payable = result.settlement.payable if result.settlement else None
+            details = {"proposal_id": proposal_id, "status": result.status, "payable": payable}
+            _add_to_log(connection, case_id, "proposed", details)
+
+    def approve(self, case_id: str, proposal_id: int, reviewer: str) -> Status:
+        """Post the proposed amount.
+
+        This and the two methods below return the new status. "outdated" means that the records
+        changed, so nothing was decided. A CaseError means that nothing was changed.
+        """
+        return self._decide(case_id, proposal_id, reviewer, "approved")
+
+    def edit(
+        self, case_id: str, proposal_id: int, reviewer: str, amount: int, reason: str
+    ) -> Status:
+        """Post another amount."""
+        return self._decide(case_id, proposal_id, reviewer, "edited", amount, reason)
+
+    def reject(self, case_id: str, proposal_id: int, reviewer: str, reason: str) -> Status:
+        """Refuse the invoice, and post nothing."""
+        return self._decide(case_id, proposal_id, reviewer, "rejected", reason=reason)
+
+    def _decide(
+        self,
+        case_id: str,
+        proposal_id: int,
+        reviewer: str,
+        action: _Action,
+        amount: int | None = None,
+        reason: str = "",
+    ) -> Status:
+        reviewer, reason = _storable(reviewer), _storable(reason)
+        if not reviewer:
+            raise CaseError("Give the name of the reviewer.")
+        with self._connect() as connection:
+            status, records = _lock(connection, case_id)
+            proposal = _latest_proposal(connection, case_id)
+            _check_can_be_decided(case_id, status, proposal, proposal_id)
+            invoice = proposal.result.invoice
+            if action != "rejected":
+                if invoice is None:
+                    raise CaseError(
+                        f"The invoice of {case_id} could not be read, so it can only be rejected."
+                    )
+                if records != proposal.records:
+                    # Returned, not raised, because an error would undo the new status.
+                    _set_status(connection, case_id, "outdated")
+                    details = {"proposal_id": proposal_id}
+                    _add_to_log(connection, case_id, "outdated", details, reviewer)
+                    return "outdated"
+                if action == "approved":
+                    amount = _proposed_amount(case_id, proposal)
+                if not 0 <= amount <= invoice.total:
+                    raise CaseError(
+                        "The amount has to be from zero to the billed total, "
+                        f"{format_php(invoice.total)}."
+                    )
+            if action != "approved" and not reason:
+                raise CaseError("Give a reason.")
+            if amount:
+                _check_not_invoiced_before(invoice, records)
+
+            connection.execute(
+                "INSERT INTO invoice_agent.decisions "
+                "(case_id, proposal_id, action, amount, reason, reviewer) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (case_id, proposal_id, action, amount, reason, reviewer),
+            )
+            details = {"proposal_id": proposal_id, "amount": amount, "reason": reason}
+            _add_to_log(connection, case_id, action, details, reviewer)
+            if amount is None:
+                status = "rejected"
+            elif amount == 0:
+                status = "closed"
+                _add_to_log(connection, case_id, "closed", {}, reviewer)
+            else:
+                status = "posted"
+                _post(connection, case_id, amount, invoice)
+                details = {"amount": amount, "invoice_number": invoice.number}
+                _add_to_log(connection, case_id, "posted", details, reviewer)
+            _set_status(connection, case_id, status)
+            return status
+
+    def change_order(self, case_id: str) -> OrderChange:
+        """Add 1 to the first quantity on the stored order, to show what an approval does then.
+
+        The status stays the same, because the approval has to notice the change by itself.
+        """
+        with self._connect() as connection:
+            status, records = _lock(connection, case_id)
+            if status not in ("waiting", "outdated"):
+                raise CaseError(f"{case_id} is already {status}, so its order stays as it is.")
+            if not records.orders:
+                raise CaseError(f"{case_id} has no order on file to change.")
+            invoice = _latest_proposal(connection, case_id).result.invoice
+            named = invoice.order_number if invoice else None
+            numbers = [order.number for order in records.orders]
+            position = numbers.index(named) if named in numbers else 0
+            order = records.orders[position]
+            first, *others = order.lines
+            more = first.model_copy(update={"quantity": first.quantity + 1})
+            orders = list(records.orders)
+            orders[position] = order.model_copy(update={"lines": (more, *others)})
+            changed = records.model_copy(update={"orders": tuple(orders)})
+            connection.execute(
+                "UPDATE invoice_agent.cases SET records = %s WHERE case_id = %s",
+                (changed.model_dump_json(), case_id),
+            )
+            change = OrderChange(
+                order_number=order.number,
+                sku=first.sku,
+                before=first.quantity,
+                after=more.quantity,
+            )
+            _add_to_log(connection, case_id, "order_changed", change.model_dump())
+            return change
+
+    def clear(self) -> int:
+        """Delete every case, decision, posting and log entry, and return how many cases."""
+        with self._connect() as connection:
+            (count,) = connection.execute("SELECT count(*) FROM invoice_agent.cases").fetchone()
+            connection.execute(DROP)
+        return count
+
+    @contextmanager
+    def _connect(self) -> Iterator[psycopg.Connection]:
+        """One transaction, with every failure explained."""
+        try:
+            with psycopg.connect(self._url, connect_timeout=3) as connection:
+                yield connection
+        except psycopg.errors.UndefinedTable as error:
+            raise CaseError("No cases are saved yet. Run `invoice-agent process` first.") from error
+        except psycopg.Error as error:
+            raise CaseError(explain(error)) from error
+
+
+def _needs_processing(status: Status, records: CaseRecords, proposal: Proposal) -> bool:
+    return status == "outdated" or (status == "waiting" and records != proposal.records)
+
+
+def _lock(connection: psycopg.Connection, case_id: str) -> tuple[Status, CaseRecords]:
+    """Keep everyone else from changing the case until the transaction ends."""
+    row = connection.execute(
+        "SELECT status, records::text FROM invoice_agent.cases WHERE case_id = %s FOR UPDATE",
+        (case_id,),
+    ).fetchone()
+    if row is None:
+        raise _not_saved(case_id)
+    return row[0], CaseRecords.model_validate_json(row[1])
+
+
+def _latest_proposal(connection: psycopg.Connection, case_id: str) -> Proposal:
+    proposal_id, method, model, created_at, records, result = connection.execute(
+        _LATEST, (case_id,)
+    ).fetchone()
+    return Proposal(
+        proposal_id=proposal_id,
+        method=method,
+        model=model,
+        created_at=created_at,
+        records=CaseRecords.model_validate_json(records),
+        result=Result.model_validate_json(result),
+    )
+
+
+def _check_can_be_decided(
+    case_id: str, status: Status, proposal: Proposal, proposal_id: int
+) -> None:
+    if status == "outdated":
+        raise CaseError(
+            f"The records of {case_id} changed after the proposal. "
+            f"Run `invoice-agent process {case_id}` first."
+        )
+    if status != "waiting":
+        raise CaseError(f"{case_id} is already {status}.")
+    if proposal_id < proposal.proposal_id:
+        raise CaseError(
+            f"{case_id} has a newer proposal, number {proposal.proposal_id}. "
+            "Look at that one first."
+        )
+    if proposal_id != proposal.proposal_id:
+        raise CaseError(
+            f"{case_id} has no proposal {proposal_id}. The latest is {proposal.proposal_id}."
+        )
+
+
+def _proposed_amount(case_id: str, proposal: Proposal) -> int:
+    settlement = proposal.result.settlement
+    if settlement is None:
+        raise CaseError(f"{case_id} has no proposed amount. Edit the amount, or reject it.")
+    return settlement.payable
+
+
+def _check_not_invoiced_before(invoice: Invoice, records: CaseRecords) -> None:
+    for earlier in records.prior_invoices:
+        same_supplier = earlier.supplier_id == invoice.supplier_id
+        if same_supplier and earlier.number.upper() == invoice.number.upper():
+            raise CaseError(
+                f"An earlier invoice from this supplier has the number {earlier.number}, so "
+                "nothing can be posted. Edit the amount to zero, or reject it."
+            )
+
+
+def _post(connection: psycopg.Connection, case_id: str, amount: int, invoice: Invoice) -> None:
+    try:
+        connection.execute(
+            "INSERT INTO invoice_agent.postings (case_id, amount, supplier_id, invoice_number) "
+            "VALUES (%s, %s, %s, %s)",
+            (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
+        )
+    except psycopg.errors.UniqueViolation as error:
+        if error.diag.constraint_name != "one_posting_per_invoice":
+            raise
+        raise CaseError(
+            f"Invoice {invoice.number} from this supplier has already been posted for another "
+            "case. Edit the amount to zero, or reject it."
+        ) from error
+
+
+def _storable(text: str) -> str:
+    """PostgreSQL text cannot hold a NUL, and a lone surrogate cannot be sent at all."""
+    return text.replace("\0", " ").encode(errors="replace").decode().strip()
+
+
+def _set_status(connection: psycopg.Connection, case_id: str, status: Status) -> None:
+    connection.execute(
+        "UPDATE invoice_agent.cases SET status = %s WHERE case_id = %s", (status, case_id)
+    )
+
+
+def _add_to_log(
+    connection: psycopg.Connection,
+    case_id: str,
+    event: str,
+    details: dict[str, Any],
+    reviewer: str | None = None,
+) -> None:
+    connection.execute(
+        "INSERT INTO invoice_agent.log (case_id, event, reviewer, details) VALUES (%s, %s, %s, %s)",
+        (case_id, event, reviewer, json.dumps(details)),
+    )
+
+
+def _not_saved(case_id: str) -> CaseError:
+    return CaseError(f"{case_id} is not saved. Run `invoice-agent process {case_id}` first.")

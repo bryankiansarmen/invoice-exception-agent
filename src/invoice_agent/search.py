@@ -10,6 +10,7 @@ from pgvector import Vector
 from pgvector.psycopg import register_vector
 
 from invoice_agent.base import Clause
+from invoice_agent.database import explain
 from invoice_agent.models import Contract
 
 type Search = Callable[[str], list[Clause]]
@@ -157,10 +158,7 @@ class ClauseIndex:
         except (psycopg.errors.UndefinedTable, psycopg.errors.UndefinedColumn) as error:
             raise _no_index() from error
         except psycopg.Error as error:
-            raise SearchError(
-                f"Could not use the database: {error}\n"
-                "Start it with `docker compose up -d`, or check DATABASE_URL if you set it."
-            ) from error
+            raise SearchError(explain(error)) from error
 
 
 def _no_index() -> SearchError:
