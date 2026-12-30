@@ -5,8 +5,11 @@ does not match, an AI agent will investigate and propose the correct amount, wit
 it relied on. A person will approve each exception before anything is posted.
 
 **Current stage: 3 of 4, in progress.** The agent can take a case from its PDF to a proposed amount, and
-it has been scored on all 120 cases. A person can now approve, edit or reject each proposal from the
-command line. The review page comes next.
+it has been scored on all 120 cases. A person can approve, edit or reject each proposal on a page or
+from the command line. The email to the supplier comes next.
+
+The page is in its own repository, [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web). This one has the agent, the
+rules, the database and the server that the page reads from.
 
 ## Results
 
@@ -125,7 +128,17 @@ four runs use the same ten. The results at the top replace this check.
 
 ## Approving a proposal
 
-`process` saves a proposal for each development case in PostgreSQL. A person then decides:
+`process` saves a proposal for each development case in PostgreSQL. A person then decides, on a page or
+from the command line. Both follow the same rules.
+
+The page has three tabs:
+
+- **Waiting:** the exceptions. Each one opens with the billed and proposed amounts, the reason, the
+  contract clause, the invoice PDF and the log.
+- **Clean, contract not checked:** invoices that match their records. They can be approved from the list.
+- **Done:** the cases that are posted, closed or rejected.
+
+The same steps from the command line:
 
 ```
 > invoice-agent process
@@ -181,8 +194,8 @@ Saved 1 case. 0 were already saved.
 
 - "Posting" only adds a row to this project's own table. No money moves, and no accounting system is
   involved.
-- Nobody signs in. The log shows the name in `INVOICE_AGENT_REVIEWER`, and anyone can set that.
-- Clean invoices also wait for a person. They are listed as `contract not checked`, because the model
+- Nobody signs in, so the page and its server can only be opened on the computer they run on. The log shows the name in `INVOICE_AGENT_REVIEWER`, and anyone can set that.
+- Clean invoices also wait for a person. They are marked "Contract not checked", because the model
   does not read the contract for them. In development, 5 of the 25 that looked clean were wrong.
 
 ## Contract search
@@ -287,6 +300,8 @@ database from the next section:
 $env:TEST_DATABASE_URL = "postgresql://postgres:postgres@127.0.0.1:5433/postgres"
 ```
 
+The page's browser tests are in its own repository. They start `tests/browser_server.py` from this one.
+
 ### Checking a case
 
 You need a Gemini API key from Google AI Studio, in a project with billing turned off. Put the key in the
@@ -337,6 +352,15 @@ invoice-agent decide case-001 --proposal 1 --approve
 example at the daily limit, run it again. It skips the cases that are already saved. `process case-001`
 does one case.
 
+To decide on the page instead, start the server with the Python environment active:
+
+```
+invoice-agent-server
+```
+
+If you installed this project before the server was added, run `pip install -e ".[dev]"` once more first.
+Then follow the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web) to start the page.
+
 `invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings and the log. Do this after
 generating a dataset with another seed, because `process` would otherwise skip the old cases.
 
@@ -378,5 +402,6 @@ database and the index, but no key.
 `cases` and `change-order` take a case ID, which `cases` can leave out. `clear-cases` takes `--yes`.
 `decide` takes a case ID, `--proposal`, one of `--approve`, `--edit` and `--reject`, and `--reason`.
 `index` and `search-score` take `--data`, and `search-score` also takes `--out`.
-Every command that uses the database takes `--database`, or reads the address from `DATABASE_URL`.
+`invoice-agent-server` takes `--port` (default 8000). If you change it, the page needs the new address in `INVOICE_API_URL`.
+Every command that uses the database, and `invoice-agent-server`, takes `--database`, or reads the address from `DATABASE_URL`.
 Set `INVOICE_AGENT_REVIEWER` to the name that the log shows for a decision (default `reviewer`).
