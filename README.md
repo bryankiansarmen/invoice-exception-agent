@@ -49,8 +49,9 @@ and it was cheaper and faster.
 - **Clauses:** one prompt named the right clause in 11 of 14 held-back cases, and the agent in 10. In
   development, both named 24 of 31.
 - **Cost:** the agent read about 2.5 times as many tokens and took about 2.4 times as long.
-- **Long contracts:** the agent still read about twice as many tokens for each exception, and got one
-  fewer amount right in each set.
+- **Long contracts:** the agent still read about twice as many tokens for each exception. Where the contract
+  decides the amount, it got one fewer right in each set. Across all 30 development exceptions with long
+  contracts, it got 23 right and one prompt got 27.
 
 One prompt reads about twice as much for a long contract as for an ordinary one, while the agent reads
 at most a quarter more. The agent might therefore become cheaper with contracts much longer than these. That
@@ -69,8 +70,19 @@ These are the failures in the development cases:
 - **Old values (2 cases for one prompt, 1 for the agent).** The model names the right amendment but gives
   the limit or date from before it. The program's checks caught all three and sent them to a person.
 
-The prompts were changed once after the first full development run. That changed little: one prompt went
-from 74 to 73 correct amounts, and the agent from 68 to 69. The table shows the second run.
+### How much the wording matters
+
+The prompts were changed once after the first full development run. A small fix, which accepts a clause
+number written as "id 11.3", was made at the same time. The tables above show the second run.
+
+| Development run | Correct, one prompt | Correct, agent | Tokens in, one prompt | Tokens in, agent |
+| --- | --- | --- | --- | --- |
+| First | 74/80 | 68/80 | 6,207 | 9,528 |
+| Second | 73/80 | 69/80 | 3,959 | 9,691 |
+
+The amounts hardly changed, but the cost did. One prompt no longer needed to correct its answers, so it
+read about a third fewer tokens. The agent went from reading about 1.5 times as many tokens to about 2.4
+times. The size of the cost gap therefore depends a lot on the wording of the prompts.
 
 ## Running the agent on one case
 
