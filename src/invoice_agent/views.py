@@ -1,0 +1,184 @@
+"""What a person sees of a saved case. The rules for deciding it are in cases.py."""
+
+from typing import Literal
+
+from invoice_agent.base import Clause, Record
+from invoice_agent.cases import CaseSummary, LogEntry, SavedCase, Status
+from invoice_agent.matching import Difference
+from invoice_agent.models import Contract, ExceptionType
+from invoice_agent.money import format_php
+from invoice_agent.run import Result, clause_title
+
+Tab = Literal["waiting", "clean", "done"]
+Action = Literal["approve", "edit", "reject"]
+
+_TITLES = {
+    ExceptionType.CLEAN: "No differences found",
+    ExceptionType.UNIT_PRICE: "Unit price differs",
+    ExceptionType.QUANTITY: "Quantity differs",
+    ExceptionType.DUPLICATE: "Billed before",
+    ExceptionType.ORDER_NUMBER: "Order number differs",
+    ExceptionType.TAX_TOTAL: "Tax or total differs",
+    ExceptionType.CHARGE: "Charge differs",
+}
+_DECIDED = {"approved": "Approved", "edited": "Edited", "rejected": "Rejected"}
+
+
+class CaseRow(Record):
+    case_id: str
+    proposal_id: int
+    tab: Tab
+    status: Status
+    title: str
+    supplier: str | None
+    invoice_number: str | None
+    billed: str | None
+    proposed: str | None
+    # What a person decided to post.
+    approved: str | None
+    needs_processing: bool
+    contract_not_checked: bool
+
+
+class Decision(Record):
+    action: str
+    amount: str | None
+    reason: str
+    reviewer: str
+
+
+class CaseView(Record):
+    row: CaseRow
+    # What a person can do now.
+    actions: tuple[Action, ...]
+    differences: tuple[Difference, ...]
+    # None if the contract was not read.
+    clause_title: str | None
+    # The clause that applies, then its amendment.
+    clauses: tuple[Clause, ...]
+    reason: str
+    # The one that the proposal is based on.
+    contract: Contract
+    decision: Decision | None
+    log: tuple[str, ...]
+
+
+def case_row(summary: CaseSummary) -> CaseRow:
+    result = summary.result
+    invoice, settlement = result.invoice, result.settlement
+    return CaseRow(
+        case_id=summary.case_id,
+        proposal_id=summary.proposal_id,
+        tab=_tab(summary),
+        status=summary.status,
+        title=_title(result),
+        supplier=invoice.supplier_name if invoice else None,
+        invoice_number=invoice.number if invoice else None,
+        billed=format_php(invoice.total) if invoice else None,
+        proposed=format_php(settlement.payable) if settlement else None,
+        approved=_amount(summary.amount),
+        needs_processing=summary.needs_processing,
+        contract_not_checked=result.status == "clean",
+    )
+
+
+def case_view(saved: SavedCase) -> CaseView:
+    result = saved.proposal.result
+    contract = saved.proposal.records.contract
+    differences = result.settlement.differences if result.settlement else ()
+    by_id = {clause.clause_id: clause for clause in contract.clauses}
+    return CaseView(
+        row=case_row(saved.summary),
+        actions=_actions(saved),
+        differences=tuple(d.model_copy(update={"label": _readable(d.label)}) for d in differences),
+        clause_title=clause_title(result) if result.status == "proposed" else None,
+        clauses=tuple(by_id[x] for x in (result.clause_id, result.amended_by) if x in by_id),
+        reason=result.reason,
+        contract=contract,
+        decision=_decision(saved),
+        log=tuple(log_line(entry) for entry in saved.log),
+    )
+
+
+def log_line(entry: LogEntry) -> str:
+    details = entry.details
+    parts = [f"{entry.at.astimezone():%Y-%m-%d %H:%M}  {entry.event}"]
+    if "proposal_id" in details:
+        parts.append(f"proposal {details['proposal_id']}")
+    amount = details.get("amount", details.get("payable"))
+    if amount is not None:
+        parts.append(format_php(amount))
+    if entry.event == "order_changed":
+        parts.append(
+            f"{details['order_number']}, {details['sku']}: "
+            f"{details['before']:,} to {details['after']:,}"
+        )
+    if entry.reviewer:
+        parts.append(f"by {entry.reviewer}")
+    if details.get("reason"):
+        parts.append(details["reason"])
+    return "  ".join(parts)
+
+
+def outcome(status: Status, saved: SavedCase) -> str:
+    """Say what a decision did. `saved` is the case after it."""
+    case_id = saved.case_id
+    if status == "outdated":
+        return (
+            f"The records of {case_id} changed after the proposal, so nothing was posted. "
+            f"Run `invoice-agent process {case_id}` to get a new proposal."
+        )
+    if status == "posted":
+        return f"{case_id}: posted {_amount(saved.summary.amount)}"
+    return f"{case_id}: {status}, nothing was posted"
+
+
+def _tab(summary: CaseSummary) -> Tab:
+    if summary.status not in ("waiting", "outdated"):
+        return "done"
+    if summary.result.status == "clean" and not summary.needs_processing:
+        return "clean"
+    return "waiting"
+
+
+def _title(result: Result) -> str:
+    if result.invoice is None:
+        return "Invoice could not be read"
+    if result.exception_type is None:
+        return "Needs a person"
+    return _TITLES[result.exception_type]
+
+
+def _actions(saved: SavedCase) -> tuple[Action, ...]:
+    if saved.status != "waiting" or saved.needs_processing:
+        return ()
+    result = saved.proposal.result
+    if result.invoice is None:
+        return ("reject",)
+    if result.settlement is None or result.settlement.payable > result.invoice.total:
+        return ("edit", "reject")
+    return ("approve", "edit", "reject")
+
+
+def _readable(label: str) -> str:
+    """The labels in matching.py start with the kind of difference."""
+    kind, _, rest = label.partition(" ")
+    if kind == "charge":
+        return rest
+    return f"{kind.replace('_', ' ').capitalize()} {rest}".rstrip()
+
+
+def _decision(saved: SavedCase) -> Decision | None:
+    for entry in saved.log:
+        if entry.event in _DECIDED:
+            return Decision(
+                action=_DECIDED[entry.event],
+                amount=_amount(entry.details["amount"]),
+                reason=entry.details["reason"],
+                reviewer=entry.reviewer,
+            )
+    return None
+
+
+def _amount(centavos: int | None) -> str | None:
+    return None if centavos is None else format_php(centavos)

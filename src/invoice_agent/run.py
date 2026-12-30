@@ -98,7 +98,7 @@ def to_text(result: Result) -> str:
                 for d in result.settlement.differences
             ]
             lines += [
-                _clause_line(result),
+                clause_title(result),
                 f"Proposed total: {format_php(result.settlement.payable)}",
             ]
     lines.append(
@@ -108,7 +108,7 @@ def to_text(result: Result) -> str:
     return "\n".join(lines)
 
 
-def _clause_line(result: Result) -> str:
+def clause_title(result: Result) -> str:
     if result.clause_id is None:
         return "No contract clause applies"
     line = f"Clause {result.clause_id}"
