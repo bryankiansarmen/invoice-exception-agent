@@ -91,7 +91,12 @@ class CaseStore:
     def create_tables(self) -> None:
         """Safe to repeat. Saved cases stay as they are."""
         with self._connect() as connection:
-            connection.execute(CREATE)
+            # One program at a time, because two cannot create the same schema at once.
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext('invoice_agent.cases'))")
+            # CREATE locks tables that exist too, which can deadlock with a decision.
+            (table,) = connection.execute("SELECT to_regclass('invoice_agent.cases')").fetchone()
+            if table is None:
+                connection.execute(CREATE)
 
     def find(self, case_id: str) -> SavedCase | None:
         with self._connect() as connection:

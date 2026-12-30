@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from threading import Barrier, Thread
 
@@ -515,8 +516,10 @@ def test_a_failure_halfway_changes_nothing(store, database_url):
             FOR EACH ROW WHEN (NEW.event = 'posted') EXECUTE FUNCTION fail();
         """,
     )
-    with pytest.raises(CaseError, match="The disk is full"):
+    with pytest.raises(CaseError, match="The disk is full") as caught:
         _approve(store, saved)
+    # The database is running, so starting it would not help.
+    assert "docker" not in str(caught.value) and "again" in str(caught.value)
     _assert_undecided(store, database_url)
     assert len(store.load("case-001").log) == 1
     _execute(database_url, "DROP TRIGGER fail ON invoice_agent.log")
@@ -542,6 +545,31 @@ def test_the_database_refuses_another_amount(store, database_url):
 def test_the_database_refuses_a_posting_for_a_rejected_case(store, database_url):
     _reject(store, _save(store))
     _post_directly(database_url, 100_800)
+
+
+def test_the_database_refuses_an_amount_on_a_rejection(store, database_url):
+    proposal_id = _save(store).proposal.proposal_id
+    sql = (
+        "INSERT INTO invoice_agent.decisions "
+        "(case_id, proposal_id, action, amount, reason, reviewer) "
+        "VALUES ('case-001', %s, 'rejected', 5, 'Not ours.', 'Ana')"
+    )
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _execute(database_url, sql, (proposal_id,))
+
+
+def test_creating_tables_that_exist_does_not_wait_for_a_decision(store, database_url):
+    _save(store)
+    with psycopg.connect(database_url) as other:
+        other.execute("LOCK TABLE invoice_agent.decisions, invoice_agent.log IN ROW EXCLUSIVE MODE")
+        CaseStore(f"{database_url} options='-c lock_timeout=500'").create_tables()
+
+
+def test_tables_can_be_created_by_several_programs_at_once(database_url):
+    with ThreadPoolExecutor(8) as pool:
+        for created in [pool.submit(CaseStore(database_url).create_tables) for _ in range(8)]:
+            created.result()
+    assert CaseStore(database_url).summaries() == []
 
 
 def test_changing_an_order(store):
