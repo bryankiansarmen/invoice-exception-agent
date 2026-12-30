@@ -11,10 +11,12 @@ import psycopg
 from invoice_agent.base import Record
 from invoice_agent.case_tables import CREATE, DROP
 from invoice_agent.database import explain
-from invoice_agent.models import CaseRecords
+from invoice_agent.models import CaseRecords, Invoice
+from invoice_agent.money import format_php
 from invoice_agent.run import Result
 
 Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
+_Action = Literal["approved", "edited", "rejected"]
 
 # JSON is read as text, so that pydantic checks it.
 _CASE = "SELECT status, records::text, pdf FROM invoice_agent.cases WHERE case_id = %s"
@@ -152,6 +154,85 @@ class CaseStore:
             details = {"proposal_id": proposal_id, "status": result.status, "payable": payable}
             _add_to_log(connection, case_id, "proposed", details)
 
+    def approve(self, case_id: str, proposal_id: int, reviewer: str) -> Status:
+        """Post the proposed amount.
+
+        This and the two methods below return the new status. "outdated" means that the records
+        changed, so nothing was decided. A CaseError means that nothing was changed.
+        """
+        return self._decide(case_id, proposal_id, reviewer, "approved")
+
+    def edit(
+        self, case_id: str, proposal_id: int, reviewer: str, amount: int, reason: str
+    ) -> Status:
+        """Post another amount."""
+        return self._decide(case_id, proposal_id, reviewer, "edited", amount, reason)
+
+    def reject(self, case_id: str, proposal_id: int, reviewer: str, reason: str) -> Status:
+        """Refuse the invoice, and post nothing."""
+        return self._decide(case_id, proposal_id, reviewer, "rejected", reason=reason)
+
+    def _decide(
+        self,
+        case_id: str,
+        proposal_id: int,
+        reviewer: str,
+        action: _Action,
+        amount: int | None = None,
+        reason: str = "",
+    ) -> Status:
+        reviewer, reason = _storable(reviewer), _storable(reason)
+        if not reviewer:
+            raise CaseError("Give the name of the reviewer.")
+        with self._connect() as connection:
+            status, records = _lock(connection, case_id)
+            proposal = _latest_proposal(connection, case_id)
+            _check_can_be_decided(case_id, status, proposal, proposal_id)
+            invoice = proposal.result.invoice
+            if action != "rejected":
+                if invoice is None:
+                    raise CaseError(
+                        f"The invoice of {case_id} could not be read, so it can only be rejected."
+                    )
+                if records != proposal.records:
+                    # Returned, not raised, because an error would undo the new status.
+                    _set_status(connection, case_id, "outdated")
+                    details = {"proposal_id": proposal_id}
+                    _add_to_log(connection, case_id, "outdated", details, reviewer)
+                    return "outdated"
+                if action == "approved":
+                    amount = _proposed_amount(case_id, proposal)
+                if not 0 <= amount <= invoice.total:
+                    raise CaseError(
+                        "The amount has to be from zero to the billed total, "
+                        f"{format_php(invoice.total)}."
+                    )
+            if action != "approved" and not reason:
+                raise CaseError("Give a reason.")
+            if amount:
+                _check_not_invoiced_before(invoice, records)
+
+            connection.execute(
+                "INSERT INTO invoice_agent.decisions "
+                "(case_id, proposal_id, action, amount, reason, reviewer) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (case_id, proposal_id, action, amount, reason, reviewer),
+            )
+            details = {"proposal_id": proposal_id, "amount": amount, "reason": reason}
+            _add_to_log(connection, case_id, action, details, reviewer)
+            if amount is None:
+                status = "rejected"
+            elif amount == 0:
+                status = "closed"
+                _add_to_log(connection, case_id, "closed", {}, reviewer)
+            else:
+                status = "posted"
+                _post(connection, case_id, amount, invoice)
+                details = {"amount": amount, "invoice_number": invoice.number}
+                _add_to_log(connection, case_id, "posted", details, reviewer)
+            _set_status(connection, case_id, status)
+            return status
+
     def clear(self) -> int:
         """Delete every case, decision, posting and log entry, and return how many cases."""
         with self._connect() as connection:
@@ -198,6 +279,65 @@ def _latest_proposal(connection: psycopg.Connection, case_id: str) -> Proposal:
         records=CaseRecords.model_validate_json(records),
         result=Result.model_validate_json(result),
     )
+
+
+def _check_can_be_decided(
+    case_id: str, status: Status, proposal: Proposal, proposal_id: int
+) -> None:
+    if status == "outdated":
+        raise CaseError(
+            f"The records of {case_id} changed after the proposal. "
+            f"Run `invoice-agent process {case_id}` first."
+        )
+    if status != "waiting":
+        raise CaseError(f"{case_id} is already {status}.")
+    if proposal_id < proposal.proposal_id:
+        raise CaseError(
+            f"{case_id} has a newer proposal, number {proposal.proposal_id}. "
+            "Look at that one first."
+        )
+    if proposal_id != proposal.proposal_id:
+        raise CaseError(
+            f"{case_id} has no proposal {proposal_id}. The latest is {proposal.proposal_id}."
+        )
+
+
+def _proposed_amount(case_id: str, proposal: Proposal) -> int:
+    settlement = proposal.result.settlement
+    if settlement is None:
+        raise CaseError(f"{case_id} has no proposed amount. Edit the amount, or reject it.")
+    return settlement.payable
+
+
+def _check_not_invoiced_before(invoice: Invoice, records: CaseRecords) -> None:
+    for earlier in records.prior_invoices:
+        same_supplier = earlier.supplier_id == invoice.supplier_id
+        if same_supplier and earlier.number.upper() == invoice.number.upper():
+            raise CaseError(
+                f"An earlier invoice from this supplier has the number {earlier.number}, so "
+                "nothing can be posted. Edit the amount to zero, or reject it."
+            )
+
+
+def _post(connection: psycopg.Connection, case_id: str, amount: int, invoice: Invoice) -> None:
+    try:
+        connection.execute(
+            "INSERT INTO invoice_agent.postings (case_id, amount, supplier_id, invoice_number) "
+            "VALUES (%s, %s, %s, %s)",
+            (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
+        )
+    except psycopg.errors.UniqueViolation as error:
+        if error.diag.constraint_name != "one_posting_per_invoice":
+            raise
+        raise CaseError(
+            f"Invoice {invoice.number} from this supplier has already been posted for another "
+            "case. Edit the amount to zero, or reject it."
+        ) from error
+
+
+def _storable(text: str) -> str:
+    """PostgreSQL text cannot hold a NUL, and a lone surrogate cannot be sent at all."""
+    return text.replace("\0", " ").encode(errors="replace").decode().strip()
 
 
 def _set_status(connection: psycopg.Connection, case_id: str, status: Status) -> None:
