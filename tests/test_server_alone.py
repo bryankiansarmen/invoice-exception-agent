@@ -18,7 +18,7 @@ HEAVY = {
 }
 
 
-@pytest.mark.parametrize("module", ["server", "demo_cases"])
+@pytest.mark.parametrize("module", ["server", "demo_cases", "demo_server"])
 def test_the_server_starts_without_the_agents_packages(module):
     # In a new process, because other tests have already loaded them in this one.
     code = f"import sys, invoice_agent.{module}; print(*sys.modules)"

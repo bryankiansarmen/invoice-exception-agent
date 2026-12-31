@@ -10,6 +10,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 
 from invoice_agent.cases import CaseStore
+from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
 from invoice_agent.server import create_app
@@ -21,8 +22,16 @@ CLEAN = {
     "exception_type": ExceptionType.CLEAN,
     "reason": "",
 }
+CHARGE_AND_PRICE = Settlement(
+    payable=100_800,
+    differences=(
+        Difference(label="unit_price SKU-1", billed="PHP 100.00", allowed="PHP 90.00"),
+        Difference(label="charge Freight", billed="PHP 60.00", allowed="PHP 44.00"),
+    ),
+)
 CASES = {
     "case-001": {
+        "settlement": CHARGE_AND_PRICE,
         "exception_type": ExceptionType.CHARGE,
         "clause_id": "6.3",
         "amended_by": "A2.1",
@@ -49,13 +58,13 @@ CASES = {
 }
 
 
-def empty_database(server: str) -> str:
+def empty_database(server: str, database: str) -> str:
     # Dropped at the start, because Playwright kills this program at the end.
-    name = sql.Identifier(DATABASE)
+    name = sql.Identifier(database)
     with psycopg.connect(server, autocommit=True, connect_timeout=3) as connection:
         connection.execute(sql.SQL("DROP DATABASE IF EXISTS {} WITH (FORCE)").format(name))
         connection.execute(sql.SQL("CREATE DATABASE {}").format(name))
-    return make_conninfo(server, dbname=DATABASE)
+    return make_conninfo(server, dbname=database)
 
 
 def save_cases(store: CaseStore) -> None:
@@ -72,7 +81,7 @@ def main() -> None:
     server = os.environ.get("TEST_DATABASE_URL")
     if not server:
         sys.exit("Set TEST_DATABASE_URL to run the browser tests.")
-    store = CaseStore(empty_database(server))
+    store = CaseStore(empty_database(server, DATABASE))
     save_cases(store)
     uvicorn.run(create_app(store, "Ana"), host="127.0.0.1", port=8017)
 

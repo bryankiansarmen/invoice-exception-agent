@@ -1,0 +1,10 @@
+# Only these files are uploaded.
+/*
+!/src
+!/app.py
+!/pyproject.toml
+!/README.md
+!/vercel.json
+!/.python-version
+__pycache__
+*.egg-info

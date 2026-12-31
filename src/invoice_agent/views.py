@@ -64,6 +64,8 @@ class CaseView(Record):
     # The draft to the supplier, if less than the billed total was approved.
     email: Email | None
     log: tuple[str, ...]
+    # Only in the public demo: what the visitor has to know about this case.
+    note: str | None = None
 
 
 def case_row(summary: CaseSummary) -> CaseRow:
@@ -85,7 +87,7 @@ def case_row(summary: CaseSummary) -> CaseRow:
     )
 
 
-def case_view(saved: SavedCase) -> CaseView:
+def case_view(saved: SavedCase, note: str | None = None) -> CaseView:
     result = saved.proposal.result
     contract = saved.proposal.records.contract
     found = result.settlement.differences if result.settlement else ()
@@ -107,6 +109,7 @@ def case_view(saved: SavedCase) -> CaseView:
         decision=decision,
         email=email,
         log=tuple(log_line(entry) for entry in saved.log),
+        note=note,
     )
 
 

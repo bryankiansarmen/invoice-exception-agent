@@ -48,6 +48,7 @@ jobs:
           cache-dependency-path: pyproject.toml
       - run: pip install .
       - run: python -c "import invoice_agent.server"
+      - run: python -c "import invoice_agent.demo_server as d; print(len(d.load_demo_cases()))"
 
   # This job has no key and cannot send a request. It has no `if` and no `continue-on-error`, because
   # GitHub counts a skipped job as passed.
