@@ -152,6 +152,10 @@ replies are saved in `replies/`, so the check is free, needs no key and sends no
 The limit of 70 is in `results/limits.json`. The check uses the copy on `main`, so a pull request cannot lower
 its own limit. [After changing a prompt](#after-changing-a-prompt) explains how to update the replies.
 
+[Pull request 10](https://github.com/bryankiansarmen/invoice-exception-agent/pull/10) shows a change being
+blocked. Its prompt was made worse on purpose and scored 68 of 80. It took three attempts: two milder
+changes scored 73 and 72, which is not low enough to fail. It stays open and is not meant to be merged.
+
 What this check does not show:
 
 - The agent is not checked. Its results stay as they were last measured, even if a prompt changes, and a wrong
