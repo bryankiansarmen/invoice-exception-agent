@@ -8,7 +8,7 @@ from invoice_agent.emails import Email, draft_email
 from invoice_agent.matching import Difference
 from invoice_agent.models import Contract, ExceptionType
 from invoice_agent.money import format_php
-from invoice_agent.run import Result, clause_title
+from invoice_agent.result import Result, clause_title
 
 Tab = Literal["waiting", "clean", "done"]
 Action = Literal["approve", "edit", "reject"]
@@ -48,11 +48,16 @@ class Decision(Record):
     reviewer: str
 
 
+class ShownDifference(Difference):
+    # The supplier chose the name of a charge. All other labels are ours.
+    label_copied: bool
+
+
 class CaseView(Record):
     row: CaseRow
     # What a person can do now.
     actions: tuple[Action, ...]
-    differences: tuple[Difference, ...]
+    differences: tuple[ShownDifference, ...]
     # None if the contract was not read.
     clause_title: str | None
     # The clause that applies, then its amendment.
@@ -64,6 +69,8 @@ class CaseView(Record):
     # The draft to the supplier, if less than the billed total was approved.
     email: Email | None
     log: tuple[str, ...]
+    # Only in the public demo: what the visitor has to know about this case.
+    note: str | None = None
 
 
 def case_row(summary: CaseSummary) -> CaseRow:
@@ -85,11 +92,11 @@ def case_row(summary: CaseSummary) -> CaseRow:
     )
 
 
-def case_view(saved: SavedCase) -> CaseView:
+def case_view(saved: SavedCase, note: str | None = None) -> CaseView:
     result = saved.proposal.result
     contract = saved.proposal.records.contract
     found = result.settlement.differences if result.settlement else ()
-    differences = tuple(d.model_copy(update={"label": _readable(d.label)}) for d in found)
+    differences = tuple(_shown(difference) for difference in found)
     decision = _decision(saved)
     email = None
     if decision:
@@ -107,6 +114,7 @@ def case_view(saved: SavedCase) -> CaseView:
         decision=decision,
         email=email,
         log=tuple(log_line(entry) for entry in saved.log),
+        note=note,
     )
 
 
@@ -172,12 +180,16 @@ def _actions(saved: SavedCase) -> tuple[Action, ...]:
     return ("approve", "edit", "reject")
 
 
-def _readable(label: str) -> str:
+def _shown(difference: Difference) -> ShownDifference:
     """The labels in matching.py start with the kind of difference."""
-    kind, _, rest = label.partition(" ")
-    if kind == "charge":
-        return rest
-    return f"{kind.replace('_', ' ').capitalize()} {rest}".rstrip()
+    kind, _, rest = difference.label.partition(" ")
+    is_charge = kind == "charge"
+    return ShownDifference(
+        label=rest if is_charge else f"{kind.replace('_', ' ').capitalize()} {rest}".rstrip(),
+        label_copied=is_charge,
+        billed=difference.billed,
+        allowed=difference.allowed,
+    )
 
 
 def _decision(saved: SavedCase) -> Decision | None:

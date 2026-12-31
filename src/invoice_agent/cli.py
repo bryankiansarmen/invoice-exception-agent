@@ -41,7 +41,8 @@ from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.money import amount_from_person, format_php
-from invoice_agent.run import Result, run_case, to_text
+from invoice_agent.result import Result
+from invoice_agent.run import run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, Search, SearchError
 from invoice_agent.search_scoring import is_long, score_search

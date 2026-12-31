@@ -25,7 +25,7 @@ from invoice_agent.llm import ModelError, PacedModel
 from invoice_agent.matching import Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.money import format_php
-from invoice_agent.run import Result
+from invoice_agent.result import Result
 from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
 

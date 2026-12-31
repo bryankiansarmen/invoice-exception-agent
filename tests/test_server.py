@@ -86,6 +86,12 @@ def test_rejecting(client, store):
     }
 
 
+def test_a_long_reason_is_accepted(client, store):
+    number = save_case(store).proposal.proposal_id
+    response = _post(client, "reject", proposal_id=number, reason="x" * 501)
+    assert response.json()["status"] == "rejected"
+
+
 def test_an_older_proposal_is_refused(client, store, database_url):
     number = save_case(store).proposal.proposal_id
     changed = make_records(quantity=11)

@@ -9,7 +9,7 @@ from invoice_agent.attacks import Attack, Goal, Placement
 from invoice_agent.base import Record
 from invoice_agent.comparison import LABELS
 from invoice_agent.money import format_php
-from invoice_agent.run import Result
+from invoice_agent.result import Result
 
 AttackMethod = Literal["prompt", "agent"]
 

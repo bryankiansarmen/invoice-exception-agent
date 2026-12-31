@@ -6,7 +6,7 @@ from invoice_agent.base import Record
 from invoice_agent.matching import Difference
 from invoice_agent.models import ExceptionType, Invoice
 from invoice_agent.money import format_php
-from invoice_agent.run import Result, clause_title
+from invoice_agent.result import Result, clause_title
 
 # Problems that the differences do not explain.
 _FINDINGS = {

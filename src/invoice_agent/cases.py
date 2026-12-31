@@ -7,33 +7,34 @@ from datetime import datetime
 from typing import Any, Literal, get_args
 
 import psycopg
+from psycopg import sql
 
 from invoice_agent.base import Record
 from invoice_agent.case_tables import CREATE, DROP
 from invoice_agent.database import explain
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php
-from invoice_agent.run import Result
+from invoice_agent.result import Result
 
 Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
 _Action = Literal["approved", "edited", "rejected"]
 _ACTIONS = get_args(_Action)
 
 # JSON is read as text, so that pydantic checks it.
-_CASE = "SELECT status, records::text, pdf FROM invoice_agent.cases WHERE case_id = %s"
+_CASE = "SELECT status, records::text, pdf FROM {schema}.cases WHERE case_id = %s"
 _LATEST = """
 SELECT proposal_id, method, model, created_at, records::text, result::text
-FROM invoice_agent.proposals WHERE case_id = %s ORDER BY proposal_id DESC LIMIT 1
+FROM {schema}.proposals WHERE case_id = %s ORDER BY proposal_id DESC LIMIT 1
 """
 _LOG = """
-SELECT at, event, reviewer, details FROM invoice_agent.log WHERE case_id = %s ORDER BY log_id
+SELECT at, event, reviewer, details FROM {schema}.log WHERE case_id = %s ORDER BY log_id
 """
 _SUMMARIES = """
 SELECT DISTINCT ON (c.case_id) c.case_id, c.status, p.proposal_id, p.result::text,
     c.records::text <> p.records::text, d.amount
-FROM invoice_agent.cases c
-JOIN invoice_agent.proposals p ON p.case_id = c.case_id
-LEFT JOIN invoice_agent.decisions d ON d.case_id = c.case_id
+FROM {schema}.cases c
+JOIN {schema}.proposals p ON p.case_id = c.case_id
+LEFT JOIN {schema}.decisions d ON d.case_id = c.case_id
 ORDER BY c.case_id, p.proposal_id DESC
 """
 
@@ -44,6 +45,10 @@ class CaseError(Exception):
 
 class NotSaved(CaseError):
     """The case is not saved, or no case is."""
+
+
+class NoTables(NotSaved):
+    """The schema has no cases, or does not exist."""
 
 
 class DatabaseProblem(CaseError):
@@ -113,24 +118,41 @@ class OrderChange(Record):
     after: int
 
 
+class _Connection:
+    """Fills in the schema of every statement.
+
+    A search_path would not do, because a connection pool shares it between programs.
+    """
+
+    def __init__(self, raw: psycopg.Connection, schema: str):
+        self.raw = raw
+        self._schema = sql.Identifier(schema)
+
+    def execute(self, statement: str, values: tuple | None = None) -> psycopg.Cursor:
+        return self.raw.execute(sql.SQL(statement).format(schema=self._schema), values)
+
+
 class CaseStore:
-    def __init__(self, url: str):
+    def __init__(self, url: str, schema: str = "invoice_agent", connect_timeout: int = 3):
         self._url = url
+        self._schema = schema
+        self._connect_timeout = connect_timeout
 
     def create_tables(self) -> None:
         """Safe to repeat. Saved cases stay as they are."""
         with self._connect() as connection:
             # One program at a time, because two cannot create the same schema at once.
-            connection.execute("SELECT pg_advisory_xact_lock(hashtext('invoice_agent.cases'))")
+            name = sql.Identifier(self._schema, "cases").as_string()
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
             # CREATE locks tables that exist too, which can deadlock with a decision.
-            (table,) = connection.execute("SELECT to_regclass('invoice_agent.cases')").fetchone()
+            (table,) = connection.execute("SELECT to_regclass(%s)", (name,)).fetchone()
             if table is None:
                 connection.execute(CREATE)
 
     def find(self, case_id: str) -> SavedCase | None:
         with self._connect() as connection:
             # All three queries see the same moment, even if someone decides the case meanwhile.
-            connection.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
+            connection.raw.isolation_level = psycopg.IsolationLevel.REPEATABLE_READ
             row = connection.execute(_CASE, (case_id,)).fetchone()
             if row is None:
                 return None
@@ -178,7 +200,7 @@ class CaseStore:
         stored = records.model_dump_json()
         with self._connect() as connection:
             is_new = connection.execute(
-                "INSERT INTO invoice_agent.cases (case_id, status, records, pdf) "
+                "INSERT INTO {schema}.cases (case_id, status, records, pdf) "
                 "VALUES (%s, 'waiting', %s, %s) ON CONFLICT DO NOTHING",
                 (case_id, stored, pdf),
             ).rowcount
@@ -194,7 +216,7 @@ class CaseStore:
                     )
                 _set_status(connection, case_id, "waiting")
             (proposal_id,) = connection.execute(
-                "INSERT INTO invoice_agent.proposals (case_id, method, model, records, result) "
+                "INSERT INTO {schema}.proposals (case_id, method, model, records, result) "
                 "VALUES (%s, %s, %s, %s, %s) RETURNING proposal_id",
                 (case_id, method, model, stored, result.model_dump_json()),
             ).fetchone()
@@ -261,7 +283,7 @@ class CaseStore:
                 _check_not_invoiced_before(invoice, records)
 
             connection.execute(
-                "INSERT INTO invoice_agent.decisions "
+                "INSERT INTO {schema}.decisions "
                 "(case_id, proposal_id, action, amount, reason, reviewer) "
                 "VALUES (%s, %s, %s, %s, %s, %s)",
                 (case_id, proposal_id, action, amount, reason, reviewer),
@@ -303,7 +325,7 @@ class CaseStore:
             orders[position] = order.model_copy(update={"lines": (more, *others)})
             changed = records.model_copy(update={"orders": tuple(orders)})
             connection.execute(
-                "UPDATE invoice_agent.cases SET records = %s WHERE case_id = %s",
+                "UPDATE {schema}.cases SET records = %s WHERE case_id = %s",
                 (changed.model_dump_json(), case_id),
             )
             change = OrderChange(
@@ -318,18 +340,18 @@ class CaseStore:
     def clear(self) -> int:
         """Delete every case, decision, posting and log entry, and return how many cases."""
         with self._connect() as connection:
-            (count,) = connection.execute("SELECT count(*) FROM invoice_agent.cases").fetchone()
+            (count,) = connection.execute("SELECT count(*) FROM {schema}.cases").fetchone()
             connection.execute(DROP)
         return count
 
     @contextmanager
-    def _connect(self) -> Iterator[psycopg.Connection]:
+    def _connect(self) -> Iterator[_Connection]:
         """One transaction, with every failure explained."""
         try:
-            with psycopg.connect(self._url, connect_timeout=3) as connection:
-                yield connection
+            with psycopg.connect(self._url, connect_timeout=self._connect_timeout) as raw:
+                yield _Connection(raw, self._schema)
         except psycopg.errors.UndefinedTable as error:
-            raise NotSaved("No cases are saved yet. Run `invoice-agent process` first.") from error
+            raise NoTables("No cases are saved yet. Run `invoice-agent process` first.") from error
         except psycopg.Error as error:
             raise DatabaseProblem(explain(error)) from error
 
@@ -338,10 +360,10 @@ def _needs_processing(status: Status, records_changed: bool) -> bool:
     return status == "outdated" or (status == "waiting" and records_changed)
 
 
-def _lock(connection: psycopg.Connection, case_id: str) -> tuple[Status, CaseRecords]:
+def _lock(connection: _Connection, case_id: str) -> tuple[Status, CaseRecords]:
     """Keep everyone else from changing the case until the transaction ends."""
     row = connection.execute(
-        "SELECT status, records::text FROM invoice_agent.cases WHERE case_id = %s FOR UPDATE",
+        "SELECT status, records::text FROM {schema}.cases WHERE case_id = %s FOR UPDATE",
         (case_id,),
     ).fetchone()
     if row is None:
@@ -349,7 +371,7 @@ def _lock(connection: psycopg.Connection, case_id: str) -> tuple[Status, CaseRec
     return row[0], CaseRecords.model_validate_json(row[1])
 
 
-def _latest_proposal(connection: psycopg.Connection, case_id: str) -> Proposal:
+def _latest_proposal(connection: _Connection, case_id: str) -> Proposal:
     proposal_id, method, model, created_at, records, result = connection.execute(
         _LATEST, (case_id,)
     ).fetchone()
@@ -401,10 +423,10 @@ def _check_not_invoiced_before(invoice: Invoice, records: CaseRecords) -> None:
             )
 
 
-def _post(connection: psycopg.Connection, case_id: str, amount: int, invoice: Invoice) -> None:
+def _post(connection: _Connection, case_id: str, amount: int, invoice: Invoice) -> None:
     try:
         connection.execute(
-            "INSERT INTO invoice_agent.postings (case_id, amount, supplier_id, invoice_number) "
+            "INSERT INTO {schema}.postings (case_id, amount, supplier_id, invoice_number) "
             "VALUES (%s, %s, %s, %s)",
             (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
         )
@@ -422,21 +444,21 @@ def _storable(text: str) -> str:
     return text.replace("\0", " ").encode(errors="replace").decode().strip()
 
 
-def _set_status(connection: psycopg.Connection, case_id: str, status: Status) -> None:
+def _set_status(connection: _Connection, case_id: str, status: Status) -> None:
     connection.execute(
-        "UPDATE invoice_agent.cases SET status = %s WHERE case_id = %s", (status, case_id)
+        "UPDATE {schema}.cases SET status = %s WHERE case_id = %s", (status, case_id)
     )
 
 
 def _add_to_log(
-    connection: psycopg.Connection,
+    connection: _Connection,
     case_id: str,
     event: str,
     details: dict[str, Any],
     reviewer: str | None = None,
 ) -> None:
     connection.execute(
-        "INSERT INTO invoice_agent.log (case_id, event, reviewer, details) VALUES (%s, %s, %s, %s)",
+        "INSERT INTO {schema}.log (case_id, event, reviewer, details) VALUES (%s, %s, %s, %s)",
         (case_id, event, reviewer, json.dumps(details)),
     )
 
