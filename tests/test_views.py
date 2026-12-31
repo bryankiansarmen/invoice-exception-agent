@@ -135,6 +135,16 @@ def test_difference_labels():
     assert shown == ["Unit price SKU-1", "Quantity SKU-1", "Fuel surcharge", "Total"]
 
 
+def test_only_the_name_of_a_charge_is_copied_from_the_invoice():
+    # A supplier can give a charge the name of another difference.
+    labels = ["unit_price SKU-1", "charge Unit price SKU-1", "total"]
+    settlement = Settlement(
+        payable=0, differences=tuple(Difference(label=x, billed="1", allowed="0") for x in labels)
+    )
+    shown = case_view(_saved(settlement=settlement)).differences
+    assert [d.label_copied for d in shown] == [False, True, False]
+
+
 POSTED = _saved("posted", log=[_entry("approved", amount=100_800, reason=""), _entry("posted")])
 EDITED = _saved("posted", log=[_entry("edited", amount=90_000, reason="Agreed."), _entry("posted")])
 CLOSED = _saved("closed", log=[_entry("approved", amount=0, reason=""), _entry("closed")])
