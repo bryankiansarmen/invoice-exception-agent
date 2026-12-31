@@ -24,9 +24,9 @@ def _execute(url, sql, values=()):
         connection.execute(sql, values)
 
 
-def _rows(url, table):
+def _rows(url, table, schema="invoice_agent"):
     with psycopg.connect(url, row_factory=dict_row) as connection:
-        return connection.execute(f"SELECT * FROM invoice_agent.{table}").fetchall()
+        return connection.execute(f"SELECT * FROM {schema}.{table}").fetchall()
 
 
 def _approve(store, saved):
@@ -167,16 +167,39 @@ def test_a_nul_in_the_reason_is_kept(store):
     assert save_case(store, reason="a\0b").proposal.result.reason == "a\0b"
 
 
+def test_two_schemas_do_not_see_each_other(database_url):
+    first, second = (CaseStore(database_url, schema=name) for name in ("copy_a", "copy_b"))
+    for store in (first, second):
+        store.create_tables()
+        save_case(store)
+    assert _approve(first, first.load("case-001")) == "posted"
+    assert second.load("case-001").status == "waiting"
+    # The same invoice, but not a duplicate, because the other posting is in another schema.
+    assert _approve(second, second.load("case-001")) == "posted"
+
+
+def test_a_schema_name_is_quoted(database_url):
+    store = CaseStore(database_url, schema='odd"; DROP TABLE x; --')
+    store.create_tables()
+    assert store.summaries() == []
+    save_case(store)
+    assert _approve(store, store.load("case-001")) == "posted"
+    assert store.clear() == 1
+
+
 @pytest.mark.parametrize("table", ["proposals", "decisions", "postings", "log"])
 @pytest.mark.parametrize(
     "sql", ["UPDATE {} SET case_id = case_id", "DELETE FROM {}", "TRUNCATE {} CASCADE"]
 )
-def test_the_database_refuses_changes(store, database_url, table, sql):
+@pytest.mark.parametrize("schema", ["invoice_agent", "copy_a"])
+def test_the_database_refuses_changes(database_url, table, sql, schema):
+    store = CaseStore(database_url, schema=schema)
+    store.create_tables()
     _approve(store, save_case(store))
-    before = _rows(database_url, table)
+    before = _rows(database_url, table, schema)
     with pytest.raises(psycopg.errors.RaiseException, match="cannot be changed"):
-        _execute(database_url, sql.format(f"invoice_agent.{table}"))
-    assert before and _rows(database_url, table) == before
+        _execute(database_url, sql.format(f"{schema}.{table}"))
+    assert before and _rows(database_url, table, schema) == before
 
 
 def _build_index(url):
