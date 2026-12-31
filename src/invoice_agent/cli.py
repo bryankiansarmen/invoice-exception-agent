@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -41,6 +41,7 @@ from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.langfuse_client import (
+    Account,
     LangfuseError,
     Score,
     account_from_environment,
@@ -145,6 +146,11 @@ def _parser() -> argparse.ArgumentParser:
         "--held-back",
         action="store_true",
         help="score the held-back cases, which can be done only once",
+    )
+    compare_methods.add_argument(
+        "--trace",
+        action="store_true",
+        help="send each run and its scores to Langfuse, never for held-back cases",
     )
     compare_methods.add_argument("--data", type=Path, default=Path("data"))
     _add_database(compare_methods)
@@ -366,10 +372,7 @@ def _tracing() -> Iterator[list[Score] | None]:
     exporters = {}
     if endpoint := os.environ.get(_ENDPOINT, "").strip():
         exporters[_ENDPOINT] = phoenix_exporter(endpoint)
-    try:
-        account = account_from_environment()
-    except LangfuseError as error:
-        raise CommandError(str(error)) from error
+    account = _account()
     if account:
         exporters[langfuse_client.NAME] = trace_exporter(account)
     stop_tracing = start_tracing(exporters) if exporters else lambda: set()
@@ -384,6 +387,19 @@ def _tracing() -> Iterator[list[Score] | None]:
                 send_scores(account, scores)
             except LangfuseError as error:
                 print(error, file=sys.stderr)
+
+
+def _account() -> Account | None:
+    try:
+        return account_from_environment()
+    except LangfuseError as error:
+        raise CommandError(str(error)) from error
+
+
+def _needed_account() -> Account:
+    if account := _account():
+        return account
+    raise CommandError(f"To use Langfuse, set {', '.join(langfuse_client.SETTINGS)}.")
 
 
 def _process(args: argparse.Namespace) -> None:
@@ -535,6 +551,12 @@ def _count(cases: int) -> str:
 
 
 def _score(args: argparse.Namespace) -> None:
+    if args.trace and args.held_back:
+        raise CommandError(
+            "Held-back cases are never sent to Langfuse. Use --trace without --held-back."
+        )
+    if args.trace:
+        _needed_account()
     seed = load_seed(args.data)
     split = "held_back" if args.held_back else "dev"
     if args.held_back:
@@ -553,17 +575,30 @@ def _score(args: argparse.Namespace) -> None:
     # The pace is inside, so that a saved reply does not wait.
     model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
     outcomes = [from_rules(predict(case)) for case in cases]
-    # No tracing here, because a trace would show the results of held-back cases.
-    for done, (case_id, (records, pdf)) in enumerate(files.items()):
-        try:
-            for method in ("prompt", "agent"):
-                outcomes.append(measure(case_id, method, records, pdf, model, searches[case_id]))
-        except (ModelError, SearchError) as error:
-            raise CommandError(
-                f"Stopped at {case_id}, after {done} of {len(cases)} cases. {error}\n"
-                "Finished replies are saved. Run the same command again to continue."
-            ) from error
-        print(f"{done + 1} of {len(cases)} cases", file=sys.stderr, flush=True)
+    answer_of = {answer.case_id: answer for answer in answers}
+    started = []
+
+    def on_trace(trace_id: str) -> None:
+        started.append((trace_id, datetime.now(UTC)))
+
+    # Only with --trace, which is refused for held-back cases: a trace would show their results.
+    with _tracing() if args.trace else nullcontext() as scores_to_send:
+        for done, (case_id, (records, pdf)) in enumerate(files.items()):
+            search = searches[case_id]
+            try:
+                for method in ("prompt", "agent"):
+                    result = measure(case_id, method, records, pdf, model, search, on_trace)
+                    outcomes.append(result)
+                    if scores_to_send is not None:
+                        scores_to_send += _to_scores(
+                            started[-1], answer_of[case_id], result.payable, result.clause_id
+                        )
+            except (ModelError, SearchError) as error:
+                raise CommandError(
+                    f"Stopped at {case_id}, after {done} of {len(cases)} cases. {error}\n"
+                    "Finished replies are saved. Run the same command again to continue."
+                ) from error
+            print(f"{done + 1} of {len(cases)} cases", file=sys.stderr, flush=True)
     long = {case_id for case_id, (records, _) in files.items() if is_long(records.contract)}
     try:
         scores = compare(answers, outcomes, long)

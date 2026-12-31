@@ -15,6 +15,7 @@ from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExport
 from invoice_agent.prompts import find_version, text_hash
 
 NAME = "Langfuse"
+SETTINGS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
 OBSERVATION_TYPE = "langfuse.observation.type"
 _FOLDER = Path(__file__).parent
 _TIMEOUT = 10  # Seconds. It is on the internet, so it needs longer than Phoenix.
@@ -33,10 +34,9 @@ class Account:
 
 def account_from_environment() -> Account | None:
     """The account in the three settings, or None if none of them is set."""
-    names = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
-    values = {name: os.environ.get(name, "").strip() for name in names}
+    values = {name: os.environ.get(name, "").strip() for name in SETTINGS}
     missing = [name for name, value in values.items() if not value]
-    if len(missing) == len(names):
+    if len(missing) == len(SETTINGS):
         return None
     if missing:
         raise LangfuseError(f"To use Langfuse, also set {' and '.join(missing)}.")

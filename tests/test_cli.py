@@ -6,6 +6,7 @@ from collections import Counter
 
 import psycopg
 import pytest
+from conftest import LANGFUSE
 from fakes import (
     AttackedModel,
     FakeEmbedder,
@@ -352,6 +353,75 @@ def test_held_back_can_continue_after_a_stop(score, indexed, development_score, 
 def test_held_back_progress_shows_no_results(score, indexed, development_score, capsys):
     assert score(indexed, "--held-back")[0] == 0
     assert capsys.readouterr().err.splitlines() == [f"{n} of 40 cases" for n in range(1, 41)]
+
+
+def test_trace_with_held_back_is_refused_before_anything_is_read(langfuse_server, tmp_path, capsys):
+    folders = ("--data", str(tmp_path / "missing"), "--out", str(tmp_path / "out"))
+    assert main(["score", "--trace", "--held-back", *folders]) == 2
+    error = capsys.readouterr().err
+    assert "Held-back cases are never sent to Langfuse" in error and "missing" not in error
+    assert langfuse_server.requests == []
+
+
+def test_a_held_back_score_is_never_traced(score, indexed, development_score, langfuse_server):
+    assert score(indexed, "--held-back")[0] == 0
+    assert langfuse_server.requests == []
+
+
+def test_score_without_trace_sends_nothing(score, indexed, langfuse_server):
+    assert score(indexed)[0] == 0
+    assert langfuse_server.requests == []
+
+
+def test_trace_needs_langfuse(score, indexed, capsys):
+    code, answered = score(indexed, "--trace")
+    assert code == 2 and answered == []
+    error = capsys.readouterr().err
+    assert all(name in error for name in LANGFUSE)
+
+
+def _sent_scores(server):
+    (sent,) = [r for r in server.requests if r.path == server.SCORES]
+    return json.loads(sent.body)
+
+
+def _roots(server):
+    """The method of each trace, by its ID."""
+    return {
+        span.trace_id.hex(): next(
+            a.value.string_value
+            for a in span.attributes
+            if a.key == "langfuse.trace.metadata.method"
+        )
+        for span in server.spans()
+        if not span.parent_span_id
+    }
+
+
+def test_score_trace_sends_both_methods(score, indexed, langfuse_server, tmp_path, capsys):
+    assert score(indexed, "--trace")[0] == 0
+    assert "Langfuse" not in capsys.readouterr().err
+    methods = _roots(langfuse_server)
+    assert len(methods) == 160
+    counts = Counter(
+        (methods[s["traceId"]], s["name"]) for s in _sent_scores(langfuse_server) if s["value"]
+    )
+    # The scores add up to the table that the same command wrote.
+    table = {s["method"]: s for s in _saved(tmp_path, "agent")[1]["scores"]}
+    for method in ("prompt", "agent"):
+        assert counts[method, "amount_correct"] == table[method]["amount"]["correct"]
+        assert counts[method, "sent_to_person"] == table[method]["sent_to_person"]
+        assert counts[method, "clause_correct"] == table[method]["clause_cited"]["correct"]
+
+
+def test_a_stopped_score_still_sends_what_is_finished(score, indexed, langfuse_server, capsys):
+    assert score(indexed, "--trace", stop_after=50)[0] == 2
+    done = int(re.search(r"after (\d+) of 80 cases", capsys.readouterr().err)[1])
+    methods = _roots(langfuse_server)
+    scored = {s["traceId"] for s in _sent_scores(langfuse_server)}
+    # The last trace is the one that stopped, so it has no result to score.
+    assert done and 2 * done <= len(scored) == len(methods) - 1
+    assert scored < methods.keys()
 
 
 @pytest.mark.parametrize("problem", ["no key", "database off", "old index"])
