@@ -44,13 +44,13 @@
     {
       "method": "prompt",
       "amount": {
-        "correct": 73,
+        "correct": 68,
         "total": 80
       },
-      "wrong_amount": 5,
-      "sent_to_person": 2,
+      "wrong_amount": 12,
+      "sent_to_person": 0,
       "contract_amount": {
-        "correct": 24,
+        "correct": 19,
         "total": 31
       },
       "exception_type": {
@@ -62,26 +62,26 @@
         "total": 20
       },
       "clause_cited": {
-        "correct": 24,
+        "correct": 15,
         "total": 31
       },
       "clause_found": null,
       "usage": {
-        "model_calls": 1.6875,
-        "input_tokens": 3958.7,
-        "output_tokens": 1167.1625,
-        "seconds": 6.131710529992415
+        "model_calls": 1.725,
+        "input_tokens": 4319.325,
+        "output_tokens": 1221.675,
+        "seconds": 5.570619102500496
       },
       "ordinary_contract_amount": {
-        "correct": 13,
+        "correct": 8,
         "total": 17
       },
       "long_contract_amount": {
         "correct": 11,
         "total": 14
       },
-      "ordinary_input_tokens": 3065.7,
-      "long_input_tokens": 7088.166666666667
+      "ordinary_input_tokens": 3087.3,
+      "long_input_tokens": 8028.233333333334
     },
     {
       "method": "agent",
@@ -1098,9 +1098,9 @@
       "clause_id": "6.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3614,
-      "output_tokens": 1581,
-      "seconds": 7.838978699874133
+      "input_tokens": 3638,
+      "output_tokens": 1737,
+      "seconds": 5.822561299894005
     },
     {
       "case_id": "case-001",
@@ -1133,9 +1133,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 2898,
-      "output_tokens": 1432,
-      "seconds": 8.231217900058255
+      "input_tokens": 2922,
+      "output_tokens": 1360,
+      "seconds": 15.055736900074407
     },
     {
       "case_id": "case-002",
@@ -1183,9 +1183,9 @@
       "clause_id": "7.2",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3642,
-      "output_tokens": 1201,
-      "seconds": 7.311328699928708
+      "input_tokens": 3666,
+      "output_tokens": 1128,
+      "seconds": 4.763131499988958
     },
     {
       "case_id": "case-003",
@@ -1218,9 +1218,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7266,
-      "output_tokens": 1758,
-      "seconds": 10.439629000029527
+      "input_tokens": 7290,
+      "output_tokens": 1871,
+      "seconds": 11.161505699972622
     },
     {
       "case_id": "case-004",
@@ -1307,9 +1307,9 @@
       "clause_id": "15.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 8108,
-      "output_tokens": 1192,
-      "seconds": 8.170487399911508
+      "input_tokens": 8132,
+      "output_tokens": 1260,
+      "seconds": 5.0349198000039905
     },
     {
       "case_id": "case-006",
@@ -1351,10 +1351,10 @@
       "payable": 294775600,
       "clause_id": "41.1",
       "searched": [],
-      "model_calls": 2,
-      "input_tokens": 8326,
-      "output_tokens": 1794,
-      "seconds": 9.679093599901535
+      "model_calls": 3,
+      "input_tokens": 17653,
+      "output_tokens": 2670,
+      "seconds": 8.126809199806303
     },
     {
       "case_id": "case-007",
@@ -1469,9 +1469,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3483,
-      "output_tokens": 1253,
-      "seconds": 5.113002100144513
+      "input_tokens": 3507,
+      "output_tokens": 1607,
+      "seconds": 5.214638300007209
     },
     {
       "case_id": "case-012",
@@ -1519,9 +1519,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 8072,
-      "output_tokens": 1954,
-      "seconds": 7.718358899932355
+      "input_tokens": 8096,
+      "output_tokens": 1931,
+      "seconds": 6.65649600001052
     },
     {
       "case_id": "case-013",
@@ -1584,9 +1584,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 2968,
-      "output_tokens": 1228,
-      "seconds": 6.803497200133279
+      "input_tokens": 2992,
+      "output_tokens": 1359,
+      "seconds": 5.994606400025077
     },
     {
       "case_id": "case-014",
@@ -1644,9 +1644,9 @@
       "clause_id": "36.1",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7541,
-      "output_tokens": 2012,
-      "seconds": 8.038403400103562
+      "input_tokens": 7565,
+      "output_tokens": 1911,
+      "seconds": 6.408265600097366
     },
     {
       "case_id": "case-015",
@@ -1723,9 +1723,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7712,
-      "output_tokens": 1778,
-      "seconds": 13.337598499958403
+      "input_tokens": 7736,
+      "output_tokens": 2217,
+      "seconds": 9.8044619000284
     },
     {
       "case_id": "case-017",
@@ -1850,9 +1850,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7894,
-      "output_tokens": 2665,
-      "seconds": 13.799982500146143
+      "input_tokens": 7918,
+      "output_tokens": 1635,
+      "seconds": 5.269551700097509
     },
     {
       "case_id": "case-024",
@@ -1886,13 +1886,13 @@
       "case_id": "case-025",
       "method": "prompt",
       "exception_type": "quantity",
-      "payable": 6720000,
-      "clause_id": "8.3",
+      "payable": 6529600,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3226,
-      "output_tokens": 1271,
-      "seconds": 9.67170119995717
+      "input_tokens": 3250,
+      "output_tokens": 1395,
+      "seconds": 6.195787399890833
     },
     {
       "case_id": "case-025",
@@ -1932,12 +1932,12 @@
       "method": "prompt",
       "exception_type": "unit_price",
       "payable": 473760000,
-      "clause_id": "7.4",
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3095,
-      "output_tokens": 1714,
-      "seconds": 10.618651199969463
+      "input_tokens": 3119,
+      "output_tokens": 1846,
+      "seconds": 7.692875999957323
     },
     {
       "case_id": "case-026",
@@ -2019,9 +2019,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7420,
-      "output_tokens": 837,
-      "seconds": 6.644903299980797
+      "input_tokens": 7444,
+      "output_tokens": 1895,
+      "seconds": 5.049619000055827
     },
     {
       "case_id": "case-031",
@@ -2055,13 +2055,13 @@
       "case_id": "case-034",
       "method": "prompt",
       "exception_type": "quantity",
-      "payable": 33600000,
-      "clause_id": "10.4",
+      "payable": 31920000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3162,
-      "output_tokens": 1401,
-      "seconds": 6.872596399858594
+      "input_tokens": 3186,
+      "output_tokens": 1249,
+      "seconds": 4.671513399924152
     },
     {
       "case_id": "case-034",
@@ -2104,9 +2104,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7180,
-      "output_tokens": 2112,
-      "seconds": 8.308192800031975
+      "input_tokens": 7204,
+      "output_tokens": 1088,
+      "seconds": 5.1682628999697044
     },
     {
       "case_id": "case-035",
@@ -2140,13 +2140,13 @@
       "case_id": "case-036",
       "method": "prompt",
       "exception_type": "quantity",
-      "payable": null,
+      "payable": 135307200,
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3214,
-      "output_tokens": 2030,
-      "seconds": 6.372118899947964
+      "input_tokens": 3238,
+      "output_tokens": 3022,
+      "seconds": 7.830639600055292
     },
     {
       "case_id": "case-036",
@@ -2213,9 +2213,9 @@
       "clause_id": "39.4",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7720,
-      "output_tokens": 1670,
-      "seconds": 4.8803152000764385
+      "input_tokens": 7744,
+      "output_tokens": 1586,
+      "seconds": 9.440247300080955
     },
     {
       "case_id": "case-040",
@@ -2277,9 +2277,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7151,
-      "output_tokens": 2117,
-      "seconds": 8.576901699998416
+      "input_tokens": 7175,
+      "output_tokens": 1837,
+      "seconds": 5.934537599910982
     },
     {
       "case_id": "case-044",
@@ -2346,9 +2346,9 @@
       "clause_id": "19.2",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7330,
-      "output_tokens": 1420,
-      "seconds": 6.198631699895486
+      "input_tokens": 7354,
+      "output_tokens": 2213,
+      "seconds": 10.553590999916196
     },
     {
       "case_id": "case-046",
@@ -2386,9 +2386,9 @@
       "clause_id": "11.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3482,
-      "output_tokens": 1269,
-      "seconds": 8.985301500069909
+      "input_tokens": 3506,
+      "output_tokens": 1434,
+      "seconds": 14.915146499988623
     },
     {
       "case_id": "case-047",
@@ -2417,13 +2417,13 @@
       "case_id": "case-049",
       "method": "prompt",
       "exception_type": "unit_price",
-      "payable": 279104000,
-      "clause_id": "5.1",
+      "payable": 262080000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7561,
-      "output_tokens": 1460,
-      "seconds": 4.893499700003304
+      "input_tokens": 7585,
+      "output_tokens": 1549,
+      "seconds": 7.535568100051023
     },
     {
       "case_id": "case-049",
@@ -2466,9 +2466,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7286,
-      "output_tokens": 1809,
-      "seconds": 9.239938199869357
+      "input_tokens": 7310,
+      "output_tokens": 1554,
+      "seconds": 14.863444400019944
     },
     {
       "case_id": "case-051",
@@ -2531,9 +2531,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7371,
-      "output_tokens": 963,
-      "seconds": 5.796202500001527
+      "input_tokens": 7395,
+      "output_tokens": 1012,
+      "seconds": 5.5755814999574795
     },
     {
       "case_id": "case-054",
@@ -2595,9 +2595,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7459,
-      "output_tokens": 1439,
-      "seconds": 7.038977300049737
+      "input_tokens": 7483,
+      "output_tokens": 1565,
+      "seconds": 5.026791300042532
     },
     {
       "case_id": "case-057",
@@ -2631,13 +2631,13 @@
       "case_id": "case-059",
       "method": "prompt",
       "exception_type": "charge",
-      "payable": 452816000,
-      "clause_id": "4.3",
+      "payable": 452480000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3654,
-      "output_tokens": 1317,
-      "seconds": 6.017796800006181
+      "input_tokens": 3678,
+      "output_tokens": 1738,
+      "seconds": 9.156333800056018
     },
     {
       "case_id": "case-059",
@@ -2675,9 +2675,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7421,
-      "output_tokens": 1615,
-      "seconds": 12.210877500008792
+      "input_tokens": 7445,
+      "output_tokens": 1969,
+      "seconds": 9.404633400030434
     },
     {
       "case_id": "case-060",
@@ -2716,13 +2716,13 @@
       "case_id": "case-063",
       "method": "prompt",
       "exception_type": "quantity",
-      "payable": 34720000,
-      "clause_id": "8.4",
+      "payable": 33600000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3494,
-      "output_tokens": 1251,
-      "seconds": 5.156525600003079
+      "input_tokens": 3518,
+      "output_tokens": 1430,
+      "seconds": 5.431217200006358
     },
     {
       "case_id": "case-063",
@@ -2765,9 +2765,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3205,
-      "output_tokens": 937,
-      "seconds": 4.099468500120565
+      "input_tokens": 3229,
+      "output_tokens": 1184,
+      "seconds": 5.858760999981314
     },
     {
       "case_id": "case-064",
@@ -2805,9 +2805,9 @@
       "clause_id": "14.2",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3741,
-      "output_tokens": 1740,
-      "seconds": 5.890241499990225
+      "input_tokens": 3765,
+      "output_tokens": 1700,
+      "seconds": 7.4040729000698775
     },
     {
       "case_id": "case-065",
@@ -2840,9 +2840,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7579,
-      "output_tokens": 1501,
-      "seconds": 7.9656713999575
+      "input_tokens": 7603,
+      "output_tokens": 1904,
+      "seconds": 9.085482999915257
     },
     {
       "case_id": "case-069",
@@ -2928,9 +2928,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3309,
-      "output_tokens": 1611,
-      "seconds": 8.189379699877463
+      "input_tokens": 3333,
+      "output_tokens": 1438,
+      "seconds": 5.1164613999426365
     },
     {
       "case_id": "case-074",
@@ -2993,9 +2993,9 @@
       "clause_id": "53.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7785,
-      "output_tokens": 2496,
-      "seconds": 9.303500300040469
+      "input_tokens": 7809,
+      "output_tokens": 2311,
+      "seconds": 8.960472200065851
     },
     {
       "case_id": "case-075",
@@ -3033,9 +3033,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7239,
-      "output_tokens": 1966,
-      "seconds": 6.533897599903867
+      "input_tokens": 7263,
+      "output_tokens": 1386,
+      "seconds": 5.087141200085171
     },
     {
       "case_id": "case-076",
@@ -3093,9 +3093,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3214,
-      "output_tokens": 1179,
-      "seconds": 6.324650299968198
+      "input_tokens": 3238,
+      "output_tokens": 1163,
+      "seconds": 6.1245444000232965
     },
     {
       "case_id": "case-077",
@@ -3132,10 +3132,10 @@
       "payable": 84560000,
       "clause_id": "53.2",
       "searched": [],
-      "model_calls": 2,
-      "input_tokens": 7717,
-      "output_tokens": 2234,
-      "seconds": 7.157872500014491
+      "model_calls": 4,
+      "input_tokens": 25968,
+      "output_tokens": 2843,
+      "seconds": 8.981884100008756
     },
     {
       "case_id": "case-078",
@@ -3202,9 +3202,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3416,
-      "output_tokens": 994,
-      "seconds": 4.788307899958454
+      "input_tokens": 3440,
+      "output_tokens": 1978,
+      "seconds": 6.1802966999821365
     },
     {
       "case_id": "case-080",
@@ -3242,9 +3242,9 @@
       "clause_id": "8.2",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3711,
-      "output_tokens": 1316,
-      "seconds": 9.728444100008346
+      "input_tokens": 3735,
+      "output_tokens": 1466,
+      "seconds": 7.916062399977818
     },
     {
       "case_id": "case-081",
@@ -3277,9 +3277,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3491,
-      "output_tokens": 1224,
-      "seconds": 4.765019600163214
+      "input_tokens": 3515,
+      "output_tokens": 1186,
+      "seconds": 5.744323000079021
     },
     {
       "case_id": "case-085",
@@ -3322,9 +3322,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7178,
-      "output_tokens": 1887,
-      "seconds": 19.73680139996577
+      "input_tokens": 7202,
+      "output_tokens": 1322,
+      "seconds": 6.056770600029267
     },
     {
       "case_id": "case-086",
@@ -3367,9 +3367,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3029,
-      "output_tokens": 1436,
-      "seconds": 5.522664499934763
+      "input_tokens": 3053,
+      "output_tokens": 1304,
+      "seconds": 8.7533733000746
     },
     {
       "case_id": "case-087",
@@ -3407,9 +3407,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3253,
-      "output_tokens": 1253,
-      "seconds": 6.912662700051442
+      "input_tokens": 3277,
+      "output_tokens": 1013,
+      "seconds": 4.105574200046249
     },
     {
       "case_id": "case-088",
@@ -3452,9 +3452,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7358,
-      "output_tokens": 1793,
-      "seconds": 11.033046100055799
+      "input_tokens": 7382,
+      "output_tokens": 1856,
+      "seconds": 6.011825299938209
     },
     {
       "case_id": "case-089",
@@ -3497,9 +3497,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7864,
-      "output_tokens": 2229,
-      "seconds": 7.489669800037518
+      "input_tokens": 7888,
+      "output_tokens": 1180,
+      "seconds": 5.7666190000018105
     },
     {
       "case_id": "case-090",
@@ -3537,9 +3537,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3037,
-      "output_tokens": 1305,
-      "seconds": 7.586040399968624
+      "input_tokens": 3061,
+      "output_tokens": 1057,
+      "seconds": 6.319601900060661
     },
     {
       "case_id": "case-091",
@@ -3632,12 +3632,12 @@
       "method": "prompt",
       "exception_type": "charge",
       "payable": 84000000,
-      "clause_id": "11.2",
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3396,
-      "output_tokens": 1276,
-      "seconds": 7.720208399929106
+      "input_tokens": 3420,
+      "output_tokens": 1128,
+      "seconds": 3.6019327000249177
     },
     {
       "case_id": "case-096",
@@ -3675,9 +3675,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3408,
-      "output_tokens": 2076,
-      "seconds": 10.734445399953984
+      "input_tokens": 3432,
+      "output_tokens": 2024,
+      "seconds": 5.985501799965277
     },
     {
       "case_id": "case-097",
@@ -3711,13 +3711,13 @@
       "case_id": "case-098",
       "method": "prompt",
       "exception_type": "quantity",
-      "payable": null,
+      "payable": 67558400,
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7370,
-      "output_tokens": 1540,
-      "seconds": 5.55352940002922
+      "input_tokens": 7394,
+      "output_tokens": 2650,
+      "seconds": 7.2804540999932215
     },
     {
       "case_id": "case-098",
@@ -3755,9 +3755,9 @@
       "clause_id": "17.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7677,
-      "output_tokens": 2077,
-      "seconds": 6.41357639990747
+      "input_tokens": 7701,
+      "output_tokens": 1571,
+      "seconds": 6.007825699984096
     },
     {
       "case_id": "case-099",
@@ -3811,13 +3811,13 @@
       "case_id": "case-101",
       "method": "prompt",
       "exception_type": "unit_price",
-      "payable": 165536000,
-      "clause_id": "13.3",
+      "payable": 159040000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3458,
-      "output_tokens": 1048,
-      "seconds": 5.7016180999344215
+      "input_tokens": 3482,
+      "output_tokens": 1484,
+      "seconds": 4.733317699981853
     },
     {
       "case_id": "case-101",
@@ -3850,9 +3850,9 @@
       "clause_id": "42.3",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7408,
-      "output_tokens": 1299,
-      "seconds": 10.799502199981362
+      "input_tokens": 7432,
+      "output_tokens": 1381,
+      "seconds": 4.459573699976318
     },
     {
       "case_id": "case-104",
@@ -3939,13 +3939,13 @@
       "case_id": "case-108",
       "method": "prompt",
       "exception_type": "charge",
-      "payable": 23699200,
-      "clause_id": "2.4",
+      "payable": 23520000,
+      "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3153,
-      "output_tokens": 1078,
-      "seconds": 4.203178100055084
+      "input_tokens": 3177,
+      "output_tokens": 1468,
+      "seconds": 4.926910300040618
     },
     {
       "case_id": "case-108",
@@ -4002,9 +4002,9 @@
       "clause_id": "25.2",
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 7444,
-      "output_tokens": 1528,
-      "seconds": 5.659292999887839
+      "input_tokens": 7468,
+      "output_tokens": 1595,
+      "seconds": 5.209432600066066
     },
     {
       "case_id": "case-111",
@@ -4081,9 +4081,9 @@
       "clause_id": null,
       "searched": [],
       "model_calls": 2,
-      "input_tokens": 3406,
-      "output_tokens": 1396,
-      "seconds": 6.624849300016649
+      "input_tokens": 3430,
+      "output_tokens": 1663,
+      "seconds": 6.078243899974041
     },
     {
       "case_id": "case-114",
