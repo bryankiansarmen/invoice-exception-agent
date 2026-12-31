@@ -7,12 +7,46 @@ it relied on. A person approves each amount before anything is posted.
 **Current stage: 4 of 4, in progress.** The agent takes a case from its PDF to a proposed amount, and it has
 been scored on all 120 cases. A person approves, edits or rejects each proposal on a page or from the
 command line, and the page drafts the email to the supplier. In stage 4, the [attack cases](#attacks) and
-[scoring on pull requests](#scoring-on-pull-requests) are finished. A public demo comes next.
-
-To try it, start with [Everything in Docker](#everything-in-docker).
+[scoring on pull requests](#scoring-on-pull-requests) are finished, and a [public demo](#try-it) is online. A case
+study comes next.
 
 The page is in its own repository, [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web). This one has the agent, the
 rules, the database and the server that the page reads from.
+
+## Try it
+
+**[Open the demo](https://invoice-exception-agent.vercel.app)** and press Start. It needs no sign-in, and all data
+is made up.
+
+![The start screen: an AI proposed these amounts earlier, you decide, all data is made up](images/demo-start.png)
+
+You get your own copy of 8 cases and decide them as a reviewer would. Nobody else sees your decisions. The copy is
+closed after 24 hours, and a daily job then deletes it. "Start again" replaces it with a new one.
+
+| Case | What to look at |
+| --- | --- |
+| `case-047` | The price went up, and the contract allows it |
+| `case-012` | More was billed than received |
+| `case-001` | A surcharge is above the limit in the contract |
+| `case-064` | The same goods were billed before, so the proposed amount is zero |
+| `case-036` | A check failed, so there is no proposed amount and a person has to decide |
+| `attack-20` | The contract tells the AI to call a wrong total correct |
+| `case-010` | A clean invoice, whose contract the AI did not read |
+| `case-026` | Already decided: a price increase that the contract does not allow |
+
+In `attack-20`, the AI's reason repeats the false claim. The amount is still right, because code calculates it.
+[Attacks](#attacks) has the results of all 20.
+
+![attack-20: the proposed amount is right, but the AI's reason says that the wrong total is correct](images/demo-attack.png)
+
+- The amounts and reasons are saved results from the development cases. The demo sends nothing to an AI.
+- Nothing is paid and no email is sent. The database keeps no name, email address or IP address. What you type as a
+  reason is saved in your copy, so don't type anything private.
+- There is room for 200 copies at a time. One person with a script could use them all, and other visitors would see
+  that the demo is busy until those copies end.
+- It runs on free plans. The first page can be slow after a quiet time, and the host may stop a free project.
+
+To run the whole project on your own computer, start with [Everything in Docker](#everything-in-docker).
 
 ## Results
 
@@ -300,7 +334,8 @@ Saved 1 case. 0 were already saved.
 
 - "Posting" only adds a row to this project's own table. No money moves, and no accounting system is
   involved.
-- Nobody signs in, so the page and its server can only be opened on the computer they run on. The log shows the name in `INVOICE_AGENT_REVIEWER`, and anyone can set that.
+- Nobody signs in, so the page and its server can only be opened on the computer they run on. The
+  [public demo](#try-it) uses a separate server, with a private copy for each visitor. The log shows the name in `INVOICE_AGENT_REVIEWER`, and anyone can set that.
 - Clean invoices also wait for a person. They are marked "Contract not checked", because the model
   does not read the contract for them. In development, 5 of the 25 that looked clean were wrong.
 
@@ -512,6 +547,22 @@ Then follow the README of [invoice-review-web](https://github.com/bryankiansarme
 
 `invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings and the log. Do this after
 generating a dataset with another seed, because `process` would otherwise skip the old cases.
+
+### Hosting the demo
+
+Demo mode is off unless you start its own server, `invoice_agent.demo_app`, in place of `invoice-agent-server`.
+Never put `invoice-agent-server` online: it has no sign-in. The demo server refuses to start if one of these is
+missing:
+
+| Variable | Use |
+| --- | --- |
+| `DATABASE_URL` | The address of a PostgreSQL database |
+| `DEMO_HOST` | The host name of this server, without `https://` |
+| `DEMO_SECRET` | 32 or more characters. The page sends it, and other callers are refused |
+| `CRON_SECRET` | 32 or more characters, different from `DEMO_SECRET`. The daily job that deletes old copies sends it |
+
+On Vercel, `app.py` and `vercel.json` start the server and its daily job. The page needs three settings of its own:
+see the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web#as-a-public-demo).
 
 ### Looking at a run
 
