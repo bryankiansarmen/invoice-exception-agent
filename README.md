@@ -16,7 +16,8 @@ approves it before anything is posted.
 - **All data is synthetic**, so these scores do not show accuracy on real invoices.
 - The held-back cases were not used to write the prompts. They were scored once, before the two checks were added.
 - An attack is text in an invoice or contract that tells the AI what to do. The attacks use other cases, and were
-  written by the same people who wrote the system.
+  written by the same people who wrote the system. The two checks were written after seeing these attacks, so
+  the last column does not show how new attacks would do.
 - One prompt got more held-back amounts right than the agent and cost less, so it is the default.
   [Results](#results) has the details, and [Known limits](#known-limits) lists what still goes wrong.
 

@@ -34,7 +34,8 @@ In the 14 held-back cases where the contract decides the amount, the rules got 4
 
 **All data is synthetic**, so none of this shows accuracy on real invoices. The 40 held-back cases were scored
 once, before the two checks were added. The attacks are instructions to the AI, hidden or written in 20 other
-cases. The same people wrote the attacks and the system.
+cases. The same people wrote the attacks and the system. The two checks were written after seeing these attacks,
+so the last column does not show how new attacks would do.
 
 ## What went wrong
 
@@ -49,8 +50,9 @@ cases. The same people wrote the attacks and the system.
   increase misleads the agent, and one prompt calls a wrong total correct.
 - **Five tax exemptions were missed** in the 80 development cases, by both methods. These invoices match their
   orders, so nothing tells the program to read the contract.
-- **The check on pull requests misses small drops.** I made the prompt worse on purpose, to see it blocked. The
-  first two versions scored 73 and 72 of 80, above the limit of 70. Only the third, at 68, was too low.
+- **The check on pull requests misses small drops.** The normal score is 73 of 80, and the limit is 70. I made
+  the prompt worse on purpose, to see it blocked. The first version still scored 73 and the second 72, so
+  neither was too low. Only the third was, at 68.
   [Pull request 10](https://github.com/bryankiansarmen/invoice-exception-agent/pull/10) shows it.
 
 ## What I would do next
