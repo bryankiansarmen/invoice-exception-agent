@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+import shutil
 import time
 from collections.abc import Callable
 from io import BytesIO
@@ -155,14 +157,20 @@ class SavedReplies:
         self.used.add(path.name)
         return reply
 
-    def remove_unused(self) -> int:
-        """Delete every reply that this run did not need, and return how many there were."""
-        unused = [path for path in self._folder.glob("*.json") if path.name not in self.used]
+    def move_unused(self, folder: Path) -> int:
+        """Move every reply that this run did not need, and return how many there were."""
+        # Only names that this class gives, so that another file is never touched.
+        unused = [
+            path
+            for path in self._folder.glob("*.json")
+            if re.fullmatch(r"[0-9a-f]{64}", path.stem) and path.name not in self.used
+        ]
         try:
+            folder.mkdir(parents=True, exist_ok=True)
             for path in unused:
-                path.unlink()
+                shutil.move(path, folder / path.name)
         except OSError as error:
-            raise ModelError(f"Could not remove a reply in {self._folder}: {error}") from error
+            raise ModelError(f"Could not move a reply from {self._folder}: {error}") from error
         return len(unused)
 
     def _key(self, request: Request) -> str:

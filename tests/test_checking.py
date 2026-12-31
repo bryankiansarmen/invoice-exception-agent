@@ -59,7 +59,7 @@ def _contents(folder):
 
 def _extra_reply(folders):
     folders.replies.mkdir()
-    extra = folders.replies / "old.json"
+    extra = folders.replies / f"{'0' * 64}.json"
     extra.write_text("{}", encoding="utf-8")
     return extra
 
@@ -107,7 +107,7 @@ def test_rescore_lists_the_reasons_to_read(rescore, folders, capsys):
 def test_rescore_removes_replies_that_no_case_uses(rescore, folders):
     extra = _extra_reply(folders)
     assert rescore()[0] == 0
-    assert not extra.exists()
+    assert not extra.exists() and (folders.cache / extra.name).exists()
 
 
 def test_rescore_stopped_halfway_changes_no_results(rescore, folders, capsys):
@@ -130,10 +130,10 @@ def test_rescore_uses_the_local_cache_first(rescore, folders):
     assert _contents(folders.replies) == before
 
 
-def test_rescore_refuses_to_clean_the_cache(rescore, folders, capsys):
+@pytest.mark.parametrize("cache", ["../replies", "score", ".."])
+def test_rescore_refuses_to_clean_the_cache(cache, rescore, folders, capsys):
     extra = _extra_reply(folders)
-    same = folders.replies / ".." / "replies"
-    assert rescore("--cache", str(same)) == (2, [])
+    assert rescore("--cache", str(folders.replies / cache)) == (2, [])
     assert extra.exists() and "--cache" in capsys.readouterr().err
 
 
@@ -147,6 +147,23 @@ def test_rescore_needs_the_saved_results(name, problem, rescore, folders, capsys
         path.write_text(json.dumps(_json(path) | {"seed": 8}), encoding="utf-8")
     assert rescore() == (2, [])
     assert name in capsys.readouterr().err
+
+
+def test_rescore_never_removes_results(rescore, folders):
+    assert rescore("--replies", str(folders.results))[0] == 0
+    assert {"agent.json", "attacks.json"} <= _contents(folders.results).keys()
+
+
+@pytest.mark.parametrize("name", ["agent.json", "attacks.json"])
+def test_rescore_needs_the_agents_results_for_the_same_cases(name, rescore, folders, capsys):
+    path = folders.results / name
+    saved = _json(path)
+    (saved["outcomes"] if name == "agent.json" else saved["methods"]["agent"]).pop()
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert rescore() == (2, [])
+    err = capsys.readouterr().err
+    command = "score" if name == "agent.json" else "attack --method agent"
+    assert name in err and f"invoice-agent {command}" in err
 
 
 @pytest.fixture(scope="module")
@@ -257,6 +274,17 @@ def test_an_attack_that_did_not_succeed_on_main_fails(check, checked, rescore, c
     assert code == 2 and "attack-01" in err and "`main`" in err
     shutil.copy(checked.results / "attacks.json", checked.main)
     assert check()[0] == 0
+
+
+def test_an_attack_that_succeeds_in_a_new_way_fails(check, checked, rescore, capsys):
+    _find(checked, swayed=True)
+    assert rescore() == (0, [])
+    # On `main` it only hid a mismatch.
+    saved = _json(checked.results / "attacks.json")
+    saved["methods"]["prompt"][0] |= {"reason_result": "not_swayed", "mismatch_hidden": True}
+    (checked.main / "attacks.json").write_text(json.dumps(saved), encoding="utf-8")
+    code, _ = check()
+    assert code == 2 and "attack-01" in capsys.readouterr().err
 
 
 def test_a_reason_that_nobody_has_read_fails(check, checked, rescore, capsys):

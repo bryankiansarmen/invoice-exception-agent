@@ -568,6 +568,14 @@ def _attack(args: argparse.Namespace) -> None:
     # Read again: a person may have edited the findings during a long run.
     findings = load(findings_file, _FINDINGS) or []
     results = [judge(attack, *pair, findings) for attack, pair in zip(attacks, pairs, strict=True)]
+    for name in [name for name in methods if name != args.method]:
+        if [r.attack_id for r in methods[name]] != [r.attack_id for r in results]:
+            del methods[name]
+            print(
+                "The attacks changed, so the results of the other method were left out. "
+                f"Run `invoice-agent attack --method {name}` to measure it again.",
+                file=sys.stderr,
+            )
     methods[args.method] = results
     # One prompt first, whichever was measured first.
     methods = {name: methods[name] for name in get_args(AttackMethod) if name in methods}
@@ -600,13 +608,13 @@ def _save_findings(path: Path, findings: list[ReasonFinding], results: list[Atta
 
 
 def _rescore(args: argparse.Namespace) -> None:
-    if _same_folder(args.replies, args.cache):
+    if _overlap(args.replies, args.cache):
         raise CommandError(
-            "--replies and --cache need different folders, because replies that one prompt does "
-            "not use are deleted from the first one."
+            "--replies and --cache need separate folders, and neither can be inside the other, "
+            "because replies that one prompt does not use are moved from the first to the second."
         )
     # Everything is read and checked before the first request, so that none is wasted.
-    scores, attacks = saved_results(args.out, load_seed(args.data), _MODEL)
+    scores, attacks = saved_results(args.data, args.out, _MODEL)
     findings_file = args.out / "attack-findings.json"
     load(findings_file, _FINDINGS)
     # The pace is inside, so that a saved reply does not wait.
@@ -629,7 +637,7 @@ def _rescore(args: argparse.Namespace) -> None:
             _write_text(args.out / name, text)
     except OSError as error:
         raise CommandError(f"Could not write results to {args.out}: {error}") from error
-    committed.remove_unused()
+    committed.move_unused(args.cache)
     # As in `run`: a reason can quote the model.
     sys.stdout.reconfigure(errors="replace")
     print(files["agent.md"])
@@ -652,6 +660,13 @@ def _check(args: argparse.Namespace) -> None:
             raise CommandError(f"Could not write {args.summary}: {error}") from error
     if report.problems:
         raise CommandError("\n".join(report.problems))
+
+
+def _overlap(one: Path, other: Path) -> bool:
+    one, other = one.resolve(), other.resolve()
+    return any(_same_folder(path, other) for path in (one, *one.parents)) or any(
+        _same_folder(path, one) for path in other.parents
+    )
 
 
 def _same_folder(one: Path, other: Path) -> bool:

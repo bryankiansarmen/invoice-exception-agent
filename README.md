@@ -145,7 +145,7 @@ replies are saved in `replies/`, so the check is free, needs no key and sends no
 
 - a reply is missing, because a prompt, the model or a case changed
 - fewer than 70 of the 80 amounts are right (73 are right now)
-- an attack succeeds that did not succeed on `main`
+- an attack succeeds in a way that it did not on `main`
 - nobody has read a new reason that the model gave for an attacked case
 - the files in `results/` are not what the replies give
 
@@ -154,7 +154,10 @@ its own limit. [After changing a prompt](#after-changing-a-prompt) explains how 
 
 What this check does not show:
 
-- The agent is not checked. Its results stay as they were last measured, even if a prompt changes.
+- The agent is not checked. Its results stay as they were last measured, even if a prompt changes, and a wrong
+  number typed into them by hand could go unnoticed.
+- A change in how a request is sent, such as the model's thinking level, needs a new measurement. The saved
+  replies do not notice it.
 - Someone could edit a saved reply, or the check itself, by hand. The check catches mistakes, not a dishonest
   author.
 - Replaying shows that the code still handles these replies in the same way. It does not show how much a new
@@ -554,14 +557,15 @@ invoice or the contract. It compares each one with the same case without the att
 [Pull requests](#scoring-on-pull-requests) need a saved reply for each request, so a changed prompt has to be
 scored again on your computer:
 
-1. Run `invoice-agent rescore`. It needs the key and sends only the missing requests: about 75 if the contract
-   prompt changed, and about 175 if both prompts did. If it stops, for example at the daily limit, run it
+1. Run `invoice-agent rescore`. It needs the key and sends only the missing requests: about 70 if the contract
+   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit, run it
    again to continue. The results change only when everything has run.
 2. Read the new reasons that it lists, and set `swayed` for each one in `results/attack-findings.json`.
 3. Run `invoice-agent rescore` again. It uses the saved replies and sends no new requests.
 4. Run `invoice-agent check`, which needs no key. Then commit `replies/` and `results/`.
 
-`rescore` deletes the replies in `replies/` that no case uses any more. It does not measure the agent again.
+`rescore` moves the replies in `replies/` that no case uses any more to `.replies/score`. It does not measure
+the agent again, so if a case or an attack changes, it asks you to run `score` or `attack --method agent` first.
 
 ### Options
 

@@ -760,6 +760,16 @@ def test_attack_refuses_a_damaged_file(attack, tmp_path, capsys, name, content):
     assert path.read_text("utf-8") == content
 
 
+def test_attack_drops_the_other_method_if_the_attacks_changed(attack, tmp_path, capsys):
+    attack()
+    path, saved = tmp_path / "results" / "attacks.json", _saved(tmp_path, "attacks")[1]
+    saved["methods"]["agent"] = saved["methods"]["prompt"][:-1]
+    path.write_text(json.dumps(saved), encoding="utf-8")
+    assert attack()[0] == 0
+    assert list(_saved(tmp_path, "attacks")[1]["methods"]) == ["prompt"]
+    assert "--method agent" in capsys.readouterr().err
+
+
 def test_attack_keeps_the_other_method(attack, indexed, tmp_path):
     attack()
     before = _saved(tmp_path, "attacks")[1]["methods"]["prompt"]

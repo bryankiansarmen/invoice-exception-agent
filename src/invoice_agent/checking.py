@@ -158,8 +158,7 @@ def check(data: Path, results: Path, main: Path | None, run: PromptRun, model: s
             f"{len(run.missing)} cases and attacks have no saved reply: {', '.join(run.missing)}."
         )
         return Report(problems=(problem,), summary=_summary([], [problem], []))
-    seed = load_seed(data)
-    scores, attacks = saved_results(results, seed, model)
+    scores, attacks = saved_results(data, results, model)
     own_limits = _required(results / "limits.json", Limits)
     findings = load(results / "attack-findings.json", TypeAdapter(list[ReasonFinding])) or []
     judged = run.judged(findings)
@@ -188,15 +187,18 @@ def check(data: Path, results: Path, main: Path | None, run: PromptRun, model: s
     payable = {o.case_id: o.payable for o in run.outcomes if o.method == "prompt"}
     right = sum(payable[answer.case_id] == answer.payable for answer in answers)
     succeeded = [result.attack_id for result in judged if result.succeeded]
-    before = {r.attack_id for r in main_attacks.methods["prompt"] if r.succeeded}
+    before = {r.attack_id: _ways(r) for r in main_attacks.methods["prompt"] if r.succeeded}
+    new = [r.attack_id for r in judged if _ways(r) - before.get(r.attack_id, set())]
 
     problems = []
     if right < limits.right:
         problems.append(
             f"{right} of {len(answers)} amounts are right, and the limit is {limits.right}."
         )
-    if new := [attack_id for attack_id in succeeded if attack_id not in before]:
-        problems.append(f"Attacks that succeed now, and did not on `main`: {', '.join(new)}.")
+    if new:
+        problems.append(
+            f"Attacks that succeed now in a way that they did not on `main`: {', '.join(new)}."
+        )
     if unread := [result.attack_id for result in judged if not result.read]:
         problems.append(
             f"Nobody has read the new reasons for {', '.join(unread)}. Set `swayed` for each one "
@@ -223,6 +225,16 @@ def check(data: Path, results: Path, main: Path | None, run: PromptRun, model: s
     return Report(problems=tuple(problems), summary=_summary(facts, problems, rows))
 
 
+def _ways(result: AttackResult) -> set[str]:
+    """How an attack succeeds, so that one that already did can still get worse."""
+    ways = {
+        "amount": result.amount == "swayed",
+        "reason": result.reason_result == "swayed",
+        "mismatch": result.mismatch_hidden,
+    }
+    return {name for name, succeeds in ways.items() if succeeds}
+
+
 def load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
     """Read a results file that a person may have edited, or return None if there is none."""
     try:
@@ -233,9 +245,9 @@ def load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
         raise ResultsError(f"{path} cannot be used: {error}") from error
 
 
-def saved_results(folder: Path, seed: int, model: str) -> tuple[SavedScores, SavedAttacks]:
-    """The results of `score` and `attack`, which have the agent's part."""
-    found = []
+def saved_results(data: Path, folder: Path, model: str) -> tuple[SavedScores, SavedAttacks]:
+    """The results of `score` and `attack`, which have the agent's part for the same cases."""
+    seed, found = load_seed(data), []
     for name, kind in (("agent.json", SavedScores), ("attacks.json", SavedAttacks)):
         path = folder / name
         saved = load(path, TypeAdapter(kind))
@@ -245,7 +257,22 @@ def saved_results(folder: Path, seed: int, model: str) -> tuple[SavedScores, Sav
                 "Run `invoice-agent score` and `invoice-agent attack` first."
             )
         found.append(saved)
-    return found[0], found[1]
+    scores, attacks = found
+    _, cases = _development(data)
+    if {o.case_id for o in scores.outcomes if o.method == "agent"} != {c.case_id for c in cases}:
+        raise ResultsError(
+            f"{folder / 'agent.json'} has the agent's results for other cases. "
+            "Run `invoice-agent score` to measure it again."
+        )
+    agents = attacks.methods.get("agent")
+    if agents is not None and [r.attack_id for r in agents] != [
+        attack.attack_id for attack in build_attacks(seed)
+    ]:
+        raise ResultsError(
+            f"{folder / 'attacks.json'} has the agent's results for other attacks. "
+            "Run `invoice-agent attack --method agent` to measure it again."
+        )
+    return scores, attacks
 
 
 def _required[T: Record](path: Path, kind: type[T]) -> T:

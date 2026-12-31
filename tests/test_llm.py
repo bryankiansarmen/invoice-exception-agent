@@ -142,16 +142,19 @@ def test_a_request_without_a_pdf_keeps_its_old_file_name(tmp_path):
     assert [p.stem for p in tmp_path.iterdir()] == [hashlib.sha256(content.encode()).hexdigest()]
 
 
-def test_only_unused_replies_are_removed(tmp_path):
+def test_only_unused_replies_are_moved(tmp_path):
+    tmp_path, kept = tmp_path / "replies", tmp_path / "kept"
     other = REQUEST.model_copy(update={"system": "Something else."})
     first = SavedReplies(FakeModel([says("one"), says("two")]), tmp_path)
     first.generate(REQUEST)
     first.generate(other)
-    assert first.remove_unused() == 0
+    assert first.move_unused(kept) == 0
+    (tmp_path / "agent.json").write_text("not a reply", encoding="utf-8")
     saved = SavedReplies(FakeModel([]), tmp_path)
     saved.generate(REQUEST)
-    assert saved.remove_unused() == 1
-    assert {p.name for p in tmp_path.iterdir()} == saved.used
+    assert saved.move_unused(kept) == 1
+    assert {p.name for p in tmp_path.iterdir()} == saved.used | {"agent.json"}
+    assert SavedReplies(FakeModel([]), kept).generate(other) == says("two")
 
 
 class FakeClock:
