@@ -4,7 +4,8 @@ This project checks supplier invoices against orders, goods receipts and contrac
 match, an AI model looks for the contract clause that decides it, code calculates the amount to pay, and a person
 approves it before anything is posted.
 
-**[Try the demo](https://invoice-exception-agent.vercel.app)**: no sign-in, and all data is made up.
+**[Try the demo](https://invoice-exception-agent.vercel.app)**: no sign-in, and all data is made up. The
+[case study](CASE_STUDY.md) is one page.
 
 | Method | Right amount, held-back cases | Attacks that succeeded, first run | After two new checks |
 | --- | --- | --- | --- |

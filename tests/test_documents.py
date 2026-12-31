@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).parent.parent
-DOCUMENTS = ["README.md"]
+DOCUMENTS = ["README.md", "CASE_STUDY.md"]
 
 
 def _text(name: str) -> str:
