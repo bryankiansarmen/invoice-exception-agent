@@ -1,5 +1,6 @@
 """Everything that is particular to Langfuse, a service that keeps traces, prompts and scores."""
 
+import json
 import os
 import subprocess
 from base64 import b64encode
@@ -12,7 +13,7 @@ from pathlib import Path
 import httpx
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
-from invoice_agent.prompts import find_version, text_hash
+from invoice_agent.prompts import TEXTS, find_version, text_hash
 
 NAME = "Langfuse"
 SETTINGS = ("LANGFUSE_BASE_URL", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY")
@@ -77,6 +78,54 @@ def prompt_attributes(system: str) -> dict[str, str | int]:
         attributes["langfuse.observation.prompt.name"] = found.name
         attributes["langfuse.observation.prompt.version"] = found.version
     return attributes
+
+
+def sync_prompts(account: Account, lock: Path) -> dict[str, tuple[int, bool]]:
+    """Copy each prompt that is not in Langfuse yet. Returns its version, and whether it is new.
+
+    The program always uses the texts in the code. A change made in Langfuse has no effect.
+    """
+    versions = json.loads(lock.read_text(encoding="utf-8"))
+    result = {}
+    for name, text in TEXTS.items():
+        known = versions.get(name)
+        # The file can be from another project, so it is not enough that the text is in it.
+        if known and known["hash"] == text_hash(text) and _has(account, name, known, text):
+            result[name] = known["version"], False
+            continue
+        new = {"name": name, "type": "text", "prompt": text, "labels": ["production"]}
+        answer = _ask(account, name, "POST", "", json=new)
+        versions[name] = {"hash": text_hash(text), "version": answer["version"]}
+        # After each one, so that a later failure does not lose it.
+        saved = json.dumps(versions, indent=2, sort_keys=True) + "\n"
+        lock.write_text(saved, encoding="utf-8", newline="\n")
+        result[name] = answer["version"], True
+    return result
+
+
+def _has(account: Account, name: str, known: dict, text: str) -> bool:
+    found = _ask(account, name, "GET", f"/{name}", params={"version": known["version"]})
+    return found is not None and found["prompt"] == text
+
+
+def _ask(account: Account, name: str, method: str, path: str, **options) -> dict | None:
+    """Ask Langfuse about a prompt. None means that it does not have it."""
+    try:
+        answer = httpx.request(
+            method,
+            f"{account.base_url}/api/public/v2/prompts{path}",
+            auth=(account.public_key, account.secret_key),
+            timeout=_TIMEOUT,
+            **options,
+        )
+        if method == "GET" and answer.status_code == 404:
+            return None
+        if answer.is_success:
+            return answer.json()
+        problem = f"It answered with status {answer.status_code}."
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError):
+        problem = f"There was no usable answer from {account.base_url}."
+    raise LangfuseError(f"Could not copy the prompt {name} to Langfuse. {problem}")
 
 
 @cache

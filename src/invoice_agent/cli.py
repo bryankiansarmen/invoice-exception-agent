@@ -13,7 +13,7 @@ from typing import get_args
 
 from pydantic import TypeAdapter
 
-from invoice_agent import langfuse_client
+from invoice_agent import langfuse_client, prompts
 from invoice_agent.attack_results import (
     AttackMethod,
     AttackResult,
@@ -46,6 +46,7 @@ from invoice_agent.langfuse_client import (
     Score,
     account_from_environment,
     send_scores,
+    sync_prompts,
     trace_exporter,
 )
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
@@ -160,6 +161,9 @@ def _parser() -> argparse.ArgumentParser:
         "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
     )
     compare_methods.set_defaults(run=_score)
+
+    sync = commands.add_parser("sync-prompts", help="copy the prompts to Langfuse")
+    sync.set_defaults(run=_sync_prompts)
 
     attack = commands.add_parser(
         "attack", help="measure what instructions hidden in invoices and contracts can do"
@@ -400,6 +404,15 @@ def _needed_account() -> Account:
     if account := _account():
         return account
     raise CommandError(f"To use Langfuse, set {', '.join(langfuse_client.SETTINGS)}.")
+
+
+def _sync_prompts(args: argparse.Namespace) -> None:
+    try:
+        versions = sync_prompts(_needed_account(), prompts.LOCK)
+    except LangfuseError as error:
+        raise CommandError(str(error)) from error
+    for name, (version, new) in versions.items():
+        print(f"{name}: version {version}, {'new' if new else 'up to date'}")
 
 
 def _process(args: argparse.Namespace) -> None:
