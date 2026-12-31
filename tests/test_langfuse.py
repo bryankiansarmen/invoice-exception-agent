@@ -136,7 +136,8 @@ def test_the_case_gets_past_a_span_of_another_library():
 
 def test_the_commit_is_the_one_of_this_repository():
     commit.cache_clear()
-    assert commit() is None or len(commit().removesuffix("-dirty")) >= 7
+    # In full: Langfuse reads a short one like 3612e42 as a number.
+    assert commit() is None or len(commit().removesuffix("-dirty")) == 40
 
 
 @pytest.mark.parametrize("problem", ["no git", "no repository"])

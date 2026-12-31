@@ -131,7 +131,8 @@ def _ask(account: Account, name: str, method: str, path: str, **options) -> dict
 @cache
 def commit() -> str | None:
     """The commit of this code, or None if it does not run from a repository."""
-    command = ["git", "describe", "--always", "--dirty", "--exclude=*"]
+    # In full, because Langfuse reads a short one like 3612e42 as a number.
+    command = ["git", "describe", "--always", "--dirty", "--exclude=*", "--abbrev=40"]
     try:
         done = subprocess.run(command, cwd=_FOLDER, capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
