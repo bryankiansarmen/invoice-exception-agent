@@ -15,6 +15,7 @@ from invoice_agent.models import CaseRecords, ExceptionType
 from invoice_agent.money import format_php
 from invoice_agent.result import Result, clause_title
 from invoice_agent.search import Search
+from invoice_agent.tracing import open_span
 
 
 def run_case(
@@ -26,7 +27,7 @@ def run_case(
     on_trace: Callable[[str], None] | None = None,
 ) -> Result:
     """Without a search, the model reads the whole contract. `on_trace` gets the trace ID."""
-    with trace.get_tracer(__name__).start_as_current_span(case_id) as span:
+    with open_span(case_id) as span:
         span.set_attribute("openinference.span.kind", "AGENT")
         if span.is_recording():
             span.set_attribute(OBSERVATION_TYPE, "span")

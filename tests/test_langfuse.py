@@ -17,6 +17,7 @@ from invoice_agent.langfuse_client import (
     commit,
     send_scores,
 )
+from invoice_agent.llm import ModelError
 from invoice_agent.pdf import render_invoice
 from invoice_agent.prompts import EXTRACT_INVOICE, TEXTS, text_hash
 from invoice_agent.run import run_case
@@ -289,3 +290,35 @@ def test_a_run_without_langfuse_reads_no_answers(run_command, phoenix, monkeypat
     if phoenix:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1")
     assert run_command() == 0
+
+
+def test_a_failed_run_sends_no_folder_and_no_error_text(run_command, langfuse_server, capsys):
+    # An error can name a folder, and a folder can hold the name of a person.
+    folder = str(langfuse_client._FOLDER)
+    assert run_command(ModelError(f"Could not read {folder}")) == 2
+    assert folder in capsys.readouterr().err
+    failed = [s for s in langfuse_server.spans() if s.status.code == 2]
+    assert {s.status.message for s in failed} == {"ModelError"} and len(failed) == 2
+    assert not any(s.events for s in failed)
+    for sent in langfuse_server.requests:
+        assert json.dumps(folder)[1:-1].encode() not in sent.body
+        assert folder.encode() not in sent.body and b"Traceback" not in sent.body
+
+
+@pytest.mark.parametrize(
+    "setting", [("OTEL_SDK_DISABLED", "true"), ("OTEL_TRACES_SAMPLER", "always_off")]
+)
+def test_a_run_works_with_opentelemetry_switched_off(
+    run_command, langfuse_server, setting, monkeypatch, capsys
+):
+    monkeypatch.setenv(*setting)
+    assert run_command() == 0
+    assert "Clean match" in capsys.readouterr().out
+    assert langfuse_server.requests == []
+
+
+def test_the_address_is_not_shown_because_it_can_be_a_key(langfuse_server, monkeypatch, capsys):
+    monkeypatch.setenv("LANGFUSE_BASE_URL", "test-secret")
+    assert cli.main(["sync-prompts"]) == 2
+    error = capsys.readouterr().err
+    assert "LANGFUSE_BASE_URL" in error and "test-secret" not in error

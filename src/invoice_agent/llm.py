@@ -17,6 +17,7 @@ from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, StreamO
 
 from invoice_agent.base import Record
 from invoice_agent.langfuse_client import OBSERVATION_TYPE, prompt_attributes
+from invoice_agent.tracing import open_span
 
 
 class ModelError(Exception):
@@ -81,7 +82,7 @@ class TracedModel:
         self._model = model
 
     def generate(self, request: Request) -> Reply:
-        with trace.get_tracer(__name__).start_as_current_span("model") as span:
+        with open_span("model") as span:
             span.set_attributes({"openinference.span.kind": "LLM", "llm.model_name": self.name})
             if span.is_recording():
                 span.set_attribute(OBSERVATION_TYPE, "generation")

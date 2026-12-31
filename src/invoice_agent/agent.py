@@ -12,7 +12,6 @@ from typing import Annotated, Literal, TypedDict
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
 from mcp.server.mcpserver.exceptions import ToolError
-from opentelemetry import trace
 from pydantic import BeforeValidator, Field, ValidationError
 
 from invoice_agent import prompts
@@ -26,6 +25,7 @@ from invoice_agent.prompts import MAX_MODEL_CALLS
 from invoice_agent.search import Search, SearchError
 from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
 from invoice_agent.tools import build_server, show
+from invoice_agent.tracing import open_span
 
 _CALL_A_TOOL = "Reply with a tool call. When you know the clause, call submit_finding."
 _SUBMIT = "submit_finding"
@@ -174,7 +174,7 @@ async def investigate(
 
         async def run_tool(tool_call: ToolCall) -> str:
             # Opened here and not in the server, which runs in a task of its own.
-            with trace.get_tracer(__name__).start_as_current_span(tool_call.name) as span:
+            with open_span(tool_call.name) as span:
                 span.set_attribute(OBSERVATION_TYPE, "tool")
                 text = await call_tool(tool_call)
                 span.set_attributes(

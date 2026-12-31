@@ -628,6 +628,7 @@ This run used saved model replies, so its model calls took 0.00 seconds.
   result, with a warning.
 - The free plan shows the last 30 days and allows 50,000 units a month. Each `score --trace` makes new traces
   and uses about 1,430 units again.
+- If a run fails, its trace names only the kind of error. The reason is shown in the terminal.
 - A cost shown by Langfuse is a list price, not money spent.
 - The public demo sends no traces. Only commands that you run yourself do.
 

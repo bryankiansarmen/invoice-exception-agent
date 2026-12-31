@@ -123,8 +123,9 @@ def _ask(account: Account, name: str, method: str, path: str, **options) -> dict
         if answer.is_success:
             return answer.json()
         problem = f"It answered with status {answer.status_code}."
+    # Without the address itself, because a key can be there by mistake.
     except (httpx.HTTPError, httpx.InvalidURL, ValueError):
-        problem = f"There was no usable answer from {account.base_url}."
+        problem = "There was no usable answer from the address in LANGFUSE_BASE_URL."
     raise LangfuseError(f"Could not copy the prompt {name} to Langfuse. {problem}")
 
 

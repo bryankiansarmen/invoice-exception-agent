@@ -118,7 +118,9 @@ def test_a_model_error_marks_the_run():
     error, spans = _traced(lambda: _run(case, *replies))
     assert isinstance(error, ModelError)
     (root,) = _of_kind(spans, "AGENT")
-    assert root.status.status_code is StatusCode.ERROR and "No quota." in root.status.description
+    assert root.status.status_code is StatusCode.ERROR
+    # Without its text, which can name a folder.
+    assert root.status.description == "ModelError"
 
 
 def test_the_pdf_is_not_in_the_trace():

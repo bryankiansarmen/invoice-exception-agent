@@ -1,11 +1,12 @@
 """Send a record of each run to OpenTelemetry servers, such as Phoenix.
 
-Other files only call `trace.get_tracer`, which does nothing until tracing starts here.
+Other files only call `open_span`, which records nothing until tracing starts here.
 """
 
 import logging
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 
 from opentelemetry import trace
 from opentelemetry.context import Context
@@ -20,6 +21,22 @@ _PROJECT = "invoice-agent"
 _TIMEOUT = 3  # Seconds. A run must not wait long for a server that is off.
 _BATCH = 128  # Langfuse takes 5 MB at a time, and a span can hold a whole contract.
 _QUEUE = 8192
+
+
+@contextmanager
+def open_span(name: str) -> Iterator[trace.Span]:
+    """Open a span that records only the kind of an error.
+
+    Its text and its stack trace can name folders, and with them the user of this computer.
+    """
+    with trace.get_tracer(__name__).start_as_current_span(
+        name, record_exception=False, set_status_on_exception=False
+    ) as span:
+        try:
+            yield span
+        except Exception as error:
+            span.set_status(trace.StatusCode.ERROR, type(error).__name__)
+            raise
 
 
 def phoenix_exporter(endpoint: str) -> OTLPSpanExporter:

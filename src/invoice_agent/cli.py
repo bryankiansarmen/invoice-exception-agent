@@ -346,10 +346,11 @@ def _run(args: argparse.Namespace) -> None:
         # A result can quote the model, and a Windows console cannot show every character.
         sys.stdout.reconfigure(errors="replace")
         print(to_text(result), flush=True)
-        if scores is not None:
+        # There is no trace if OpenTelemetry is switched off with its own settings.
+        if scores is not None and started:
             answer = next(a for a in load_answers(args.data) if a.case_id == args.case_id)
             payable = None if result.status == "needs_person" else result.settlement.payable
-            scores += _to_scores(started[-1], answer, payable, result.clause_id)
+            scores += _to_scores(started.pop(), answer, payable, result.clause_id)
 
 
 def _to_scores(
@@ -602,9 +603,9 @@ def _score(args: argparse.Namespace) -> None:
                 for method in ("prompt", "agent"):
                     result = measure(case_id, method, records, pdf, model, search, on_trace)
                     outcomes.append(result)
-                    if scores_to_send is not None:
+                    if scores_to_send is not None and started:
                         scores_to_send += _to_scores(
-                            started[-1], answer_of[case_id], result.payable, result.clause_id
+                            started.pop(), answer_of[case_id], result.payable, result.clause_id
                         )
             except (ModelError, SearchError) as error:
                 raise CommandError(
