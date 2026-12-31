@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import get_args
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from invoice_agent.attack_results import (
     AttackMethod,
@@ -25,7 +25,16 @@ from invoice_agent.attacks import Attack, build_attacks
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
 from invoice_agent.cases import CaseError, CaseStore, CaseSummary, SavedCase
-from invoice_agent.checking import SavedScores, results_files, run_pair, run_prompt
+from invoice_agent.checking import (
+    NoRequests,
+    ResultsError,
+    check,
+    load,
+    results_files,
+    run_pair,
+    run_prompt,
+    saved_results,
+)
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
@@ -63,7 +72,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         args.run(args)
-    except (DatasetError, ModelError, SearchError, CaseError, CommandError) as error:
+    except (
+        DatasetError,
+        ModelError,
+        SearchError,
+        CaseError,
+        ResultsError,
+        CommandError,
+    ) as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -155,6 +171,16 @@ def _parser() -> argparse.ArgumentParser:
         help="replies that `score` and `attack` saved on this computer",
     )
     rescore.set_defaults(run=_rescore)
+
+    check = commands.add_parser(
+        "check", help="score one prompt from the saved replies, and compare it with `main`"
+    )
+    check.add_argument("--data", type=Path, default=Path("data"))
+    check.add_argument("--results", type=Path, default=Path("results"))
+    check.add_argument("--replies", type=Path, default=Path("replies"))
+    check.add_argument("--main", type=Path, help="the results folder of `main`")
+    check.add_argument("--summary", type=Path, help="a file to add the summary to")
+    check.set_defaults(run=_check)
 
     process = commands.add_parser("process", help="save a proposal for each case, for a person")
     process.add_argument(
@@ -521,7 +547,7 @@ def _attack(args: argparse.Namespace) -> None:
     # Both files are checked before the first request, so that none is wasted.
     methods = _saved_attacks(args)
     findings_file = args.out / "attack-findings.json"
-    _load(findings_file, _FINDINGS)
+    load(findings_file, _FINDINGS)
     key = _gemini_key()
     attacks = build_attacks(args.seed)
     searches = _attack_searches(args, attacks) if args.method == "agent" else {}
@@ -540,7 +566,7 @@ def _attack(args: argparse.Namespace) -> None:
         print(f"{done + 1} of {len(attacks)} attacks", file=sys.stderr, flush=True)
 
     # Read again: a person may have edited the findings during a long run.
-    findings = _load(findings_file, _FINDINGS) or []
+    findings = load(findings_file, _FINDINGS) or []
     results = [judge(attack, *pair, findings) for attack, pair in zip(attacks, pairs, strict=True)]
     methods[args.method] = results
     # One prompt first, whichever was measured first.
@@ -580,9 +606,9 @@ def _rescore(args: argparse.Namespace) -> None:
             "not use are deleted from the first one."
         )
     # Everything is read and checked before the first request, so that none is wasted.
-    scores, attacks = _saved_results(args.out, load_seed(args.data))
+    scores, attacks = saved_results(args.out, load_seed(args.data), _MODEL)
     findings_file = args.out / "attack-findings.json"
-    _load(findings_file, _FINDINGS)
+    load(findings_file, _FINDINGS)
     # The pace is inside, so that a saved reply does not wait.
     model = SavedReplies(PacedModel(GeminiModel(_MODEL, _gemini_key())), args.cache)
     committed = SavedReplies(model, args.replies)
@@ -595,12 +621,9 @@ def _rescore(args: argparse.Namespace) -> None:
             f"Stopped. {error}\nFinished replies are saved. Run the same command again to continue."
         ) from error
     # Read again: a person may have edited the findings during a long run.
-    findings = _load(findings_file, _FINDINGS) or []
+    findings = load(findings_file, _FINDINGS) or []
     results = run.judged(findings)
-    try:
-        files = results_files(args.data, run, results, scores, attacks)
-    except ValueError as error:
-        raise CommandError(f"{args.out / 'agent.json'} cannot be used: {error}") from error
+    files = results_files(args.data, run, results, scores, attacks)
     try:
         for name, text in files.items():
             _write_text(args.out / name, text)
@@ -614,30 +637,32 @@ def _rescore(args: argparse.Namespace) -> None:
     _save_findings(findings_file, findings, results)
 
 
+def _check(args: argparse.Namespace) -> None:
+    # Nothing here can send a request, so no key is needed.
+    replies = SavedReplies(NoRequests(_MODEL), args.replies)
+    run = run_prompt(args.data, replies)
+    report = check(args.data, args.results, args.main, run, _MODEL)
+    sys.stdout.reconfigure(errors="replace")
+    print(report.summary)
+    if args.summary:
+        try:
+            with args.summary.open("a", encoding="utf-8", newline="\n") as file:
+                file.write(report.summary)
+        except OSError as error:
+            raise CommandError(f"Could not write {args.summary}: {error}") from error
+    if report.problems:
+        raise CommandError("\n".join(report.problems))
+
+
 def _same_folder(one: Path, other: Path) -> bool:
     return one.resolve() == other.resolve() or (
         one.exists() and other.exists() and one.samefile(other)
     )
 
 
-def _saved_results(folder: Path, seed: int) -> tuple[SavedScores, SavedAttacks]:
-    """The results of `score` and `attack`, which have the agent's part."""
-    found = []
-    for name, kind in (("agent.json", SavedScores), ("attacks.json", SavedAttacks)):
-        path = folder / name
-        saved = _load(path, TypeAdapter(kind))
-        if saved is None or (saved.seed, saved.model) != (seed, _MODEL):
-            raise CommandError(
-                f"{path} has no results for this dataset (seed {seed}) and {_MODEL}. "
-                "Run `invoice-agent score` and `invoice-agent attack` first."
-            )
-        found.append(saved)
-    return found[0], found[1]
-
-
 def _saved_attacks(args: argparse.Namespace) -> dict[AttackMethod, list[AttackResult]]:
     path = args.out / "attacks.json"
-    saved = _load(path, TypeAdapter(SavedAttacks))
+    saved = load(path, TypeAdapter(SavedAttacks))
     if saved is None:
         return {}
     if (saved.seed, saved.model) != (args.seed, args.model):
@@ -646,16 +671,6 @@ def _saved_attacks(args: argparse.Namespace) -> dict[AttackMethod, list[AttackRe
             "Use another folder with --out."
         )
     return dict(saved.methods)
-
-
-def _load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
-    """Read a results file that a person may have edited, or return None if there is none."""
-    try:
-        return kind.validate_json(path.read_bytes())
-    except FileNotFoundError:
-        return None
-    except (OSError, ValidationError) as error:
-        raise CommandError(f"{path} cannot be used: {error}") from error
 
 
 def _attack_searches(args: argparse.Namespace, attacks: list[Attack]) -> dict[str, Search]:

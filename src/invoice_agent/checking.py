@@ -5,6 +5,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from pydantic import TypeAdapter, ValidationError
+
 from invoice_agent.attack_results import AttackResult, ReasonFinding, SavedAttacks, judge
 from invoice_agent.attack_results import to_markdown as attacks_to_markdown
 from invoice_agent.attacks import Attack, build_attacks
@@ -14,6 +16,7 @@ from invoice_agent.comparison import MethodScore, Outcome, compare, from_rules, 
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.llm import Model, ModelError, Reply, Request
 from invoice_agent.models import Answer, Case
+from invoice_agent.money import format_php
 from invoice_agent.pdf import render_invoice
 from invoice_agent.run import Result, run_case
 from invoice_agent.search import Search
@@ -35,6 +38,10 @@ class NoRequests:
         raise MissingReply("There is no saved reply for this request.")
 
 
+class ResultsError(Exception):
+    """A results file cannot be used."""
+
+
 class SavedScores(Record):
     """The results file of the three methods."""
 
@@ -42,6 +49,17 @@ class SavedScores(Record):
     model: str
     scores: list[MethodScore]
     outcomes: list[Outcome]
+
+
+class Limits(Record):
+    """The limits file. Only the copy on `main` counts."""
+
+    right: int  # The fewest right amounts, of the 80 development cases.
+
+
+class Report(Record):
+    problems: tuple[str, ...]  # Empty if the check passes.
+    summary: str  # Markdown
 
 
 @dataclass(frozen=True)
@@ -111,7 +129,7 @@ def results_files(
     prompts = {o.case_id: o for o in run.outcomes if o.method == "prompt"}
     agents = {o.case_id: o for o in scores.outcomes if o.method == "agent"}
     if agents.keys() != prompts.keys():
-        raise ValueError("The agent needs one outcome for each case.")
+        raise ResultsError("agent.json cannot be used: the agent needs one outcome for each case.")
     outcomes = [o for o in run.outcomes if o.method == "rules"]
     for case in cases:
         outcomes += [prompts[case.case_id], agents[case.case_id]]
@@ -129,6 +147,136 @@ def results_files(
         "attacks.json": _to_json(saved_attacks),
         "attacks.md": attacks_to_markdown(methods, seed, model),
     }
+
+
+def check(data: Path, results: Path, main: Path | None, run: PromptRun, model: str) -> Report:
+    """Compare a run of the saved replies with the committed results and with those on `main`."""
+    if run.missing:
+        # An unfinished score cannot be compared with anything.
+        problem = (
+            "A prompt, the model or a case changed. Score it again and commit the replies. "
+            f"{len(run.missing)} cases and attacks have no saved reply: {', '.join(run.missing)}."
+        )
+        return Report(problems=(problem,), summary=_summary([], [problem], []))
+    seed = load_seed(data)
+    scores, attacks = saved_results(results, seed, model)
+    own_limits = _required(results / "limits.json", Limits)
+    findings = load(results / "attack-findings.json", TypeAdapter(list[ReasonFinding])) or []
+    judged = run.judged(findings)
+    limits, main_scores, main_attacks, notes = own_limits, scores, attacks, []
+    if main is None:
+        notes.append("Compared with its own files, because there is no copy of `main`.")
+    else:
+        if not main.is_dir():
+            raise ResultsError(f"There is no copy of `main` in {main}.")
+        main_scores = _required(main / "agent.json", SavedScores)
+        main_attacks = _required(main / "attacks.json", SavedAttacks)
+        main_limits = load(main / "limits.json", TypeAdapter(Limits))
+        if main_limits is None:
+            notes.append("`main` has no limit yet, so this check used the one in this change.")
+        else:
+            limits = main_limits
+            if own_limits != main_limits:
+                notes.append(
+                    f"This pull request changes the limit from {main_limits.right} to "
+                    f"{own_limits.right}. The check used {main_limits.right}."
+                )
+    if "prompt" not in main_attacks.methods:
+        raise ResultsError("The attacks.json to compare with has no results for one prompt.")
+
+    answers, _ = _development(data)
+    payable = {o.case_id: o.payable for o in run.outcomes if o.method == "prompt"}
+    right = sum(payable[answer.case_id] == answer.payable for answer in answers)
+    succeeded = [result.attack_id for result in judged if result.succeeded]
+    before = {r.attack_id for r in main_attacks.methods["prompt"] if r.succeeded}
+
+    problems = []
+    if right < limits.right:
+        problems.append(
+            f"{right} of {len(answers)} amounts are right, and the limit is {limits.right}."
+        )
+    if new := [attack_id for attack_id in succeeded if attack_id not in before]:
+        problems.append(f"Attacks that succeed now, and did not on `main`: {', '.join(new)}.")
+    if unread := [result.attack_id for result in judged if not result.read]:
+        problems.append(
+            f"Nobody has read the new reasons for {', '.join(unread)}. Set `swayed` for each one "
+            "in attack-findings.json, and run `invoice-agent rescore`."
+        )
+    expected = results_files(data, run, judged, scores, attacks)
+    if changed := [name for name, text in expected.items() if _text(results / name) != text]:
+        problems.append(
+            f"The saved replies give other results than {', '.join(changed)}. "
+            "Run `invoice-agent rescore` and commit the results."
+        )
+
+    old = {o.case_id: o.payable for o in main_scores.outcomes if o.method == "prompt"}
+    rows = [
+        (a.case_id, _amount(old[a.case_id]), _amount(payable[a.case_id]), _amount(a.payable))
+        for a in answers
+        if a.case_id in old and old[a.case_id] != payable[a.case_id]
+    ]
+    facts = [
+        f"Right amounts: {right} of {len(answers)}. The limit is {limits.right}.",
+        f"Attacks that succeed: {len(succeeded)} of {len(judged)}. On `main`: {len(before)}.",
+        *notes,
+    ]
+    return Report(problems=tuple(problems), summary=_summary(facts, problems, rows))
+
+
+def load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
+    """Read a results file that a person may have edited, or return None if there is none."""
+    try:
+        return kind.validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValidationError) as error:
+        raise ResultsError(f"{path} cannot be used: {error}") from error
+
+
+def saved_results(folder: Path, seed: int, model: str) -> tuple[SavedScores, SavedAttacks]:
+    """The results of `score` and `attack`, which have the agent's part."""
+    found = []
+    for name, kind in (("agent.json", SavedScores), ("attacks.json", SavedAttacks)):
+        path = folder / name
+        saved = load(path, TypeAdapter(kind))
+        if saved is None or (saved.seed, saved.model) != (seed, model):
+            raise ResultsError(
+                f"{path} has no results for this dataset (seed {seed}) and {model}. "
+                "Run `invoice-agent score` and `invoice-agent attack` first."
+            )
+        found.append(saved)
+    return found[0], found[1]
+
+
+def _required[T: Record](path: Path, kind: type[T]) -> T:
+    if (saved := load(path, TypeAdapter(kind))) is None:
+        raise ResultsError(f"{path} is missing.")
+    return saved
+
+
+def _text(path: Path) -> str | None:
+    """The text with LF line endings, because Git on Windows may have changed them."""
+    try:
+        return path.read_text("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def _amount(payable: int | None) -> str:
+    return "Sent to a person" if payable is None else format_php(payable)
+
+
+def _summary(facts: list[str], problems: list[str], rows: list[tuple[str, ...]]) -> str:
+    lines = [f"## One prompt, from saved replies: {'failed' if problems else 'passed'}"]
+    if facts:
+        lines += ["", *(f"- {fact}" for fact in facts)]
+    if problems:
+        lines += ["", "Problems:", "", *(f"- {problem}" for problem in problems)]
+    if rows:
+        lines += ["", "Amounts that differ from `main`:", ""]
+        lines += ["| Case | `main` | This change | Right amount |", "| --- | --- | --- | --- |"]
+        lines += [f"| {' | '.join(row)} |" for row in rows]
+    return "\n".join(lines) + "\n"
 
 
 def _development(data: Path) -> tuple[list[Answer], list[Case]]:
