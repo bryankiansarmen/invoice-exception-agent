@@ -1,24 +1,40 @@
 # Invoice exception agent
 
-This project checks supplier invoices against orders, goods receipts and contracts. When something
-does not match, an AI model investigates and proposes the correct amount, with the contract clause
-it relied on. A person approves each amount before anything is posted.
+This project checks supplier invoices against orders, goods receipts and contracts. When something does not
+match, an AI model looks for the contract clause that decides it, code calculates the amount to pay, and a person
+approves it before anything is posted.
 
-**Current stage: 4 of 4, in progress.** The agent takes a case from its PDF to a proposed amount, and it has
-been scored on all 120 cases. A person approves, edits or rejects each proposal on a page or from the
-command line, and the page drafts the email to the supplier. In stage 4, the [attack cases](#attacks) and
-[scoring on pull requests](#scoring-on-pull-requests) are finished, and a [public demo](#try-it) is online. A case
-study comes next.
+**[Try the demo](https://invoice-exception-agent.vercel.app)**: no sign-in, and all data is made up. The
+[case study](CASE_STUDY.md) is one page.
 
-The page is in its own repository, [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web). This one has the agent, the
-rules, the database and the server that the page reads from.
+| Method | Right amount, held-back cases | Attacks that succeeded, first run | After two new checks |
+| --- | --- | --- | --- |
+| Rules only | 30 of 40 | not tested | not tested |
+| One prompt (default) | 37 of 40 | 4 of 20 | 1 of 20 |
+| Agent with search | 33 of 40 | 3 of 20 | 1 of 20 |
+
+- **All data is synthetic**, so these scores do not show accuracy on real invoices.
+- The held-back cases were not used to write the prompts. They were scored once, before the two checks were added.
+- An attack is text in an invoice or contract that tells the AI what to do. The attacks use other cases, and were
+  written by the same people who wrote the system. The two checks were written after seeing these attacks, so
+  the last column does not show how new attacks would do.
+- One prompt got more held-back amounts right than the agent and cost less, so it is the default.
+  [Results](#results) has the details, and [Known limits](#known-limits) lists what still goes wrong.
+
+![case-001: a fuel surcharge above the limit in the contract, with the billed and the proposed amount](images/demo-case.png)
+
+Every pull request is scored too. [Pull request 10](https://github.com/bryankiansarmen/invoice-exception-agent/pull/10)
+makes the prompt worse on purpose. It scored 68 of 80 development cases, below the limit of 70, so it cannot be
+merged.
+
+The review page is in its own repository, [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web).
+This one has the agent, the rules, the database and the server that the page reads from. To run everything on your
+own computer, start with [Everything in Docker](#everything-in-docker).
 
 ## Try it
 
 **[Open the demo](https://invoice-exception-agent.vercel.app)** and press Start. It needs no sign-in, and all data
 is made up.
-
-![The start screen: an AI proposed these amounts earlier, you decide, all data is made up](images/demo-start.png)
 
 You get your own copy of 8 cases and decide them as a reviewer would. Nobody else sees your decisions. The copy is
 closed after 24 hours, and a daily job then deletes it. "Start again" replaces it with a new one.
@@ -46,8 +62,6 @@ In `attack-20`, the AI's reason repeats the false claim. The amount is still rig
   that the demo is busy until those copies end.
 - It runs on free plans. The first page can be slow after a quiet time, and the host may stop a free project.
 
-To run the whole project on your own computer, start with [Everything in Docker](#everything-in-docker).
-
 ## Results
 
 Three methods were scored on the same cases:
@@ -60,8 +74,8 @@ Three methods were scored on the same cases:
 One prompt and the agent use the same model, checks and arithmetic. Only the way they read the contract
 differs.
 
-**Held-back cases (40).** These were scored once, after the prompts and code were final, so this is the
-fairer result:
+**Held-back cases (40).** These were scored once, after the prompts were final, so this is the fairer
+result. The two checks described under [Attacks](#attacks) were added later:
 
 | Method | Correct amount | Wrong amount | Sent to a person | Correct amount, contract needed | Tokens in per case | Seconds per case |
 | --- | --- | --- | --- | --- | --- | --- |
