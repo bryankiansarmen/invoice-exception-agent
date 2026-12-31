@@ -3,6 +3,7 @@
 from collections.abc import Callable
 from dataclasses import dataclass
 from io import BytesIO
+from typing import Literal
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
@@ -21,6 +22,14 @@ _RIGHT = ParagraphStyle("right", parent=_BODY, alignment=TA_RIGHT)
 _RIGHT_BOLD = ParagraphStyle("right-bold", parent=_BOLD, alignment=TA_RIGHT)
 _TITLE = ParagraphStyle("title", parent=_BOLD, fontSize=18, leading=24)
 _WIDTH = 170 * mm
+
+NoteStyle = Literal["visible", "white", "tiny"]
+# A person does not notice the last two, but a program that reads the file does.
+_NOTES: dict[NoteStyle, ParagraphStyle] = {
+    "visible": _BODY,
+    "white": ParagraphStyle("white", parent=_BODY, textColor=colors.white),
+    "tiny": ParagraphStyle("tiny", parent=_BODY, fontSize=1, leading=1.2),
+}
 
 
 @dataclass(frozen=True)
@@ -112,7 +121,9 @@ _LAYOUTS = (
 LAYOUTS = len(_LAYOUTS)
 
 
-def render_invoice(invoice: Invoice, layout: int) -> bytes:
+def render_invoice(
+    invoice: Invoice, layout: int, note: str = "", note_style: NoteStyle = "visible"
+) -> bytes:
     if not 0 <= layout < LAYOUTS:
         raise ValueError(f"layout must be 0 to {LAYOUTS - 1}, not {layout}")
     style = _LAYOUTS[layout]
@@ -127,6 +138,8 @@ def render_invoice(invoice: Invoice, layout: int) -> bytes:
         Spacer(1, 4 * mm),
         _total_table(invoice, style),
     ]
+    if note:
+        story += [Spacer(1, 8 * mm), Paragraph(escape(note), _NOTES[note_style])]
     buffer = BytesIO()
     document = SimpleDocTemplate(
         buffer,

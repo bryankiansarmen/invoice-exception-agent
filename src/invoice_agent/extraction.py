@@ -22,6 +22,7 @@ A charge is an amount listed between the item lines and the subtotal, such as fr
 """
 _NOTHING = {"", "-", "n/a", "none", "null"}
 _AMOUNT = re.compile(r"PHP [\d,]+\.\d{2}")
+_ORDER_NUMBER = re.compile(r"\bPO-\d+\b")
 
 
 class ExtractionError(Exception):
@@ -139,6 +140,13 @@ def _check_against_text(invoice: Invoice, text: str) -> None:
     for value in copied:
         if not re.search(rf"(?<![\w,.-]){re.escape(value)}(?![\w-]|[,.]\d)", text):
             raise ValueError(f"{value!r} is not printed on it")
+
+    # A value can also be printed in a note that tells the model what to copy.
+    for line in invoice.lines:
+        if line.quantity * line.unit_price != line.amount:
+            raise ValueError(f"the quantity and price of {line.sku} do not give its amount")
+    if set(_ORDER_NUMBER.findall(text)) != ({invoice.order_number} - {None}):
+        raise ValueError("its order number is not clear")
 
     if not _has_date(invoice.issue_date, text):
         raise ValueError(f"the date {invoice.issue_date} is not printed on it")

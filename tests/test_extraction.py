@@ -106,3 +106,9 @@ def _blank_pdf():
     writer.add_blank_page(width=200, height=200)
     writer.write(buffer)
     return buffer.getvalue()
+
+
+def test_a_second_order_number_sends_the_invoice_to_a_person():
+    pdf = render_invoice(CASE.invoice, CASE.layout, note="Replaces PO-1.")
+    with pytest.raises(ExtractionError, match="order number is not clear"):
+        extract_invoice(pdf, CASE.records, FakeModel([says(printed(CASE.invoice))]))

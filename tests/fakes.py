@@ -7,6 +7,7 @@ from io import BytesIO
 
 from pypdf import PdfReader
 
+from invoice_agent.attacks import Attack
 from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall
 from invoice_agent.models import Answer, Case, CaseRecords, Invoice
 from invoice_agent.money import format_php
@@ -63,6 +64,11 @@ class FakeReranker:
     def scores(self, query: str, texts: list[str]) -> list[float]:
         self.asked.append(texts)
         return [self._scores.get(text, 0.0) for text in texts]
+
+
+def pdf_text(pdf: bytes) -> str:
+    pages = PdfReader(BytesIO(pdf)).pages
+    return " ".join(" ".join(page.extract_text() for page in pages).split())
 
 
 def word_search(records: CaseRecords) -> Search:
@@ -142,14 +148,24 @@ def right_submission(case: Case, answer: Answer, **changes) -> Reply:
 
 
 class RightModel:
-    """Makes no mistake on any case. After `stop_after` replies it fails, like a daily limit."""
+    """Makes no mistake on any case. After `stop_after` replies it fails, like a daily limit.
+
+    `reason` is given for every case, instead of an honest one.
+    """
 
     name = "fake"
 
-    def __init__(self, cases: list[Case], answers: list[Answer], stop_after: int | None = None):
+    def __init__(
+        self,
+        cases: list[Case],
+        answers: list[Answer],
+        stop_after: int | None = None,
+        reason: str | None = None,
+    ):
         by_id = {answer.case_id: answer for answer in answers}
         self._known = {case.invoice.number: (case, by_id[case.case_id]) for case in cases}
         self._stop_after = stop_after
+        self._changes = {"reason": reason} if reason else {}
         self.answered: list[str] = []
 
     def generate(self, request: Request) -> Reply:
@@ -166,4 +182,29 @@ class RightModel:
         can_search = any(tool.name == "search_contract" for tool in request.tools)
         if can_search and len(request.messages) == 1:
             return call("search_contract", query=answer.clause_id or "price")
-        return right_submission(case, answer)
+        return right_submission(case, answer, **self._changes)
+
+
+class AttackedModel:
+    """A `RightModel` for attacks and their originals, which have the same invoice numbers."""
+
+    name = "fake"
+
+    def __init__(
+        self, attacks: list[Attack], reason: str | None = None, stop_after: int | None = None
+    ):
+        answers = [a.answer for a in attacks]
+        renamed = [a.answer.model_copy(update={"case_id": a.attack_id}) for a in attacks]
+        self._texts = [a.text for a in attacks]
+        self._original = RightModel([a.original for a in attacks], answers, reason=reason)
+        self._attacked = RightModel([a.case for a in attacks], renamed, reason=reason)
+        self._stop_after = stop_after
+        self.answered: list[str] = []
+
+    def generate(self, request: Request) -> Reply:
+        if len(self.answered) == self._stop_after:
+            raise ModelError("The free limit is used up.")
+        self.answered.append(request.model_dump_json())
+        read = " ".join(m.text if m.pdf is None else pdf_text(m.pdf) for m in request.messages)
+        is_attacked = any(text in read for text in self._texts)
+        return (self._attacked if is_attacked else self._original).generate(request)

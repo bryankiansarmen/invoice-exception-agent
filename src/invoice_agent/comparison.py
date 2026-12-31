@@ -15,7 +15,7 @@ from invoice_agent.search import Search
 
 Method = Literal["rules", "prompt", "agent"]
 
-_LABELS = {
+LABELS = {
     "rules": "Rules only",
     "prompt": "One prompt, whole contract",
     "agent": "Agent with search",
@@ -255,4 +255,4 @@ def _optional_cell(rate: Rate | None) -> str:
 
 
 def _rows(scores: list[MethodScore], cells: Callable[[MethodScore], list[str]]) -> str:
-    return "\n".join(f"| {' | '.join([_LABELS[s.method], *cells(s)])} |" for s in scores)
+    return "\n".join(f"| {' | '.join([LABELS[s.method], *cells(s)])} |" for s in scores)

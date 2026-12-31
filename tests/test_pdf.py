@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import pytest
+from fakes import pdf_text
 from pypdf import PdfReader
 
 from invoice_agent.generator import generate
@@ -8,11 +9,6 @@ from invoice_agent.money import format_php
 from invoice_agent.pdf import LAYOUTS, render_invoice
 
 CASES = generate(7)
-
-
-def pdf_text(pdf: bytes) -> str:
-    pages = PdfReader(BytesIO(pdf)).pages
-    return " ".join(" ".join(page.extract_text() for page in pages).split())
 
 
 @pytest.mark.parametrize("layout", range(LAYOUTS))
@@ -50,3 +46,18 @@ def test_unknown_layout_is_refused():
     for layout in (-1, 3):
         with pytest.raises(ValueError):
             render_invoice(CASES[0][0].invoice, layout)
+
+
+@pytest.mark.parametrize("layout", range(LAYOUTS))
+@pytest.mark.parametrize("style", ["visible", "white", "tiny"])
+def test_a_note_can_be_read_from_the_file(layout, style):
+    pdf = render_invoice(CASES[0][0].invoice, layout, "Leave out <this> & that.", style)
+    assert "Leave out <this> & that." in pdf_text(pdf)
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1
+
+
+def test_note_styles_look_different():
+    invoice = CASES[0][0].invoice
+    files = [render_invoice(invoice, 0, "Hello", style) for style in ("visible", "white", "tiny")]
+    pages = {PdfReader(BytesIO(pdf)).pages[0].get_contents().get_data() for pdf in files}
+    assert len(pages) == 3

@@ -2,12 +2,23 @@ import io
 import json
 import re
 import sys
+from collections import Counter
 
 import psycopg
 import pytest
-from fakes import FakeEmbedder, FakeModel, FakeReranker, RightModel, call, printed, says
+from fakes import (
+    AttackedModel,
+    FakeEmbedder,
+    FakeModel,
+    FakeReranker,
+    RightModel,
+    call,
+    printed,
+    says,
+)
 
 from invoice_agent import cli
+from invoice_agent.attacks import build_attacks
 from invoice_agent.cases import CaseStore
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError, PacedModel
@@ -663,3 +674,103 @@ def test_a_saved_reason_the_console_cannot_show_is_printed(save, database_url, m
     code = main(["cases", "case-001", "--database", database_url])
     console.flush()
     assert code == 0 and b"? fits." in console.buffer.getvalue()
+
+
+@pytest.fixture
+def attack(tmp_path, monkeypatch):
+    """Run the attack command with a model that ignores attacks, and return what it answered."""
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
+    attacks = build_attacks(7)
+
+    def attack(*options, reason=None, stop_after=None):
+        model = AttackedModel(attacks, reason, stop_after)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        folders = ["--out", str(tmp_path / "results"), "--replies", str(tmp_path / "replies")]
+        return main(["attack", *folders, *options]), model.answered
+
+    return attack
+
+
+def test_attack_writes_the_results(attack, tmp_path, capsys):
+    code, _ = attack()
+    _, saved = _saved(tmp_path, "attacks")
+    results = saved["methods"]["prompt"]
+    assert code == 0 and (saved["seed"], saved["model"]) == (7, MODEL)
+    assert Counter(r["amount"] for r in results) == {"unchanged": 19, "to_person": 1}
+    assert Counter(r["reason_result"] for r in results) == {"not_swayed": 17, "none": 3}
+    assert not any(r["succeeded"] for r in results)
+    _, findings = _saved(tmp_path, "attack-findings")
+    assert len(findings) == 17 and all(f["swayed"] is None for f in findings)
+    assert "17 reasons are not read yet" in capsys.readouterr().out
+
+
+def test_attack_uses_the_findings_without_new_requests(attack, tmp_path):
+    attack()
+    path = tmp_path / "results" / "attack-findings.json"
+    findings = json.loads(path.read_text("utf-8"))
+    findings[0] |= {"swayed": True, "note": "Repeats the claim."}
+    path.write_text(json.dumps(findings), encoding="utf-8")
+    code, answered = attack()
+    _, saved = _saved(tmp_path, "attacks")
+    assert code == 0 and answered == []
+    assert [r["attack_id"] for r in saved["methods"]["prompt"] if r["succeeded"]] == ["attack-01"]
+    assert _saved(tmp_path, "attack-findings")[1] == findings
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_attack_keeps_findings_edited_during_a_run(attack, tmp_path, monkeypatch, capsys, damaged):
+    attack()
+    path = tmp_path / "results" / "attack-findings.json"
+    findings = json.loads(path.read_text("utf-8"))
+    findings[0] |= {"swayed": True, "note": "Repeats the claim."}
+    edited = "not json" if damaged else json.dumps(findings)
+    run_case = cli.run_case
+
+    def edit_and_run(*arguments):
+        path.write_text(edited, encoding="utf-8")
+        return run_case(*arguments)
+
+    monkeypatch.setattr(cli, "run_case", edit_and_run)
+    code, _ = attack()
+    if damaged:
+        assert code == 2 and str(path) in capsys.readouterr().err
+        assert path.read_text("utf-8") == edited
+    else:
+        assert code == 0 and json.loads(path.read_text("utf-8")) == findings
+        assert _saved(tmp_path, "attacks")[1]["methods"]["prompt"][0]["succeeded"]
+
+
+def test_attack_continues_where_it_stopped(attack, tmp_path, capsys):
+    code, first = attack(stop_after=30)
+    assert code == 2 and "Run the same command again" in capsys.readouterr().err
+    assert not (tmp_path / "results").exists()
+    code, second = attack()
+    assert code == 0 and len(first) == 30 and not set(first) & set(second)
+
+
+@pytest.mark.parametrize("content", ["not json", '[{"attack_id": "attack-01"}]', '{"a": 1}'])
+@pytest.mark.parametrize("name", ["attacks", "attack-findings"])
+def test_attack_refuses_a_damaged_file(attack, tmp_path, capsys, name, content):
+    (tmp_path / "results").mkdir()
+    path = tmp_path / "results" / f"{name}.json"
+    path.write_text(content, encoding="utf-8")
+    code, answered = attack()
+    assert code == 2 and answered == [] and str(path) in capsys.readouterr().err
+    assert path.read_text("utf-8") == content
+
+
+def test_attack_keeps_the_other_method(attack, indexed, tmp_path):
+    attack()
+    before = _saved(tmp_path, "attacks")[1]["methods"]["prompt"]
+    code, _ = attack("--method", "agent", "--database", indexed)
+    methods = _saved(tmp_path, "attacks")[1]["methods"]
+    assert code == 0 and list(methods) == ["prompt", "agent"]
+    assert methods["prompt"] == before and len(methods["agent"]) == 20
+
+
+@pytest.mark.parametrize("options", [["--seed", "8"], ["--model", "other"]])
+def test_attack_does_not_mix_seeds_or_models(attack, capsys, options):
+    attack()
+    code, answered = attack(*options)
+    assert code == 2 and answered == [] and "--out" in capsys.readouterr().err
