@@ -4,11 +4,14 @@ import hashlib
 import json
 import time
 from collections.abc import Callable
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from opentelemetry import trace
 from pydantic import ConfigDict, ValidationError
+from pypdf import PdfReader
+from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject, StreamObject
 
 from invoice_agent.base import Record
 
@@ -129,12 +132,14 @@ class SavedReplies:
         self.name = model.name
         self._model = model
         self._folder = folder
+        self.used: set[str] = set()  # The names of the files that this run needed.
 
     def generate(self, request: Request) -> Reply:
         path = self._folder / f"{self._key(request)}.json"
         span = trace.get_current_span()
         try:
             reply = Reply.model_validate_json(path.read_bytes())
+            self.used.add(path.name)
             span.set_attribute("reply.saved", True)
             return reply
         except (OSError, ValidationError):
@@ -147,8 +152,60 @@ class SavedReplies:
             unfinished.replace(path)
         except OSError as error:
             raise ModelError(f"Could not save a reply in {self._folder}: {error}") from error
+        self.used.add(path.name)
         return reply
 
+    def remove_unused(self) -> int:
+        """Delete every reply that this run did not need, and return how many there were."""
+        unused = [path for path in self._folder.glob("*.json") if path.name not in self.used]
+        try:
+            for path in unused:
+                path.unlink()
+        except OSError as error:
+            raise ModelError(f"Could not remove a reply in {self._folder}: {error}") from error
+        return len(unused)
+
     def _key(self, request: Request) -> str:
-        content = [self.name, json.loads(request.model_dump_json())]
-        return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+        content = json.loads(request.model_dump_json())
+        for saved, message in zip(content["messages"], request.messages, strict=True):
+            if message.pdf is not None:
+                saved["pdf"] = _pdf_content(message.pdf)
+        return _hash([self.name, content])
+
+
+def _pdf_content(pdf: bytes) -> str:
+    """A hash of what is in a PDF. Its bytes differ between systems that compress differently."""
+    try:
+        # Strict, because a repair could leave something out without saying so.
+        trailer = PdfReader(BytesIO(pdf), strict=True).trailer
+        seen: dict[int, int] = {}
+        return _hash([_unpacked(trailer.raw_get(name), seen) for name in ("/Root", "/Info")])
+    except Exception:  # Any damaged PDF. pypdf raises many kinds of errors.
+        return f"bytes:{hashlib.sha256(pdf).hexdigest()}"
+
+
+def _unpacked(value: Any, seen: dict[int, int]) -> Any:
+    """A part of a PDF as plain lists and dictionaries, without how it was compressed."""
+    if isinstance(value, IndirectObject):
+        # Numbered as they are met. Pages point back to their parent, so each is followed once.
+        if value.idnum in seen:
+            return ["seen", seen[value.idnum]]
+        seen[value.idnum] = len(seen)
+        return _unpacked(value.get_object(), seen)
+    if isinstance(value, DictionaryObject):
+        packing = ("/Length", "/Filter", "/DecodeParms") if isinstance(value, StreamObject) else ()
+        content = {
+            name: _unpacked(value.raw_get(name), seen)
+            for name in sorted(value)
+            if name not in packing
+        }
+        if isinstance(value, StreamObject):
+            return ["stream", content, hashlib.sha256(value.get_data()).hexdigest()]
+        return content
+    if isinstance(value, ArrayObject):
+        return [_unpacked(item, seen) for item in value]
+    return f"{type(value).__name__}: {value!r}"
+
+
+def _hash(content: Any) -> str:
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
