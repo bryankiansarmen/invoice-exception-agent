@@ -8,7 +8,20 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
+from typing import get_args
 
+from pydantic import TypeAdapter, ValidationError
+
+from invoice_agent.attack_results import (
+    AttackMethod,
+    AttackResult,
+    ReasonFinding,
+    SavedAttacks,
+    add_unread,
+    judge,
+)
+from invoice_agent.attack_results import to_markdown as attacks_to_markdown
+from invoice_agent.attacks import Attack, build_attacks
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
 from invoice_agent.cases import CaseError, CaseStore, CaseSummary, SavedCase
@@ -18,9 +31,10 @@ from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.money import amount_from_person, format_php
+from invoice_agent.pdf import render_invoice
 from invoice_agent.run import Result, run_case, to_text
 from invoice_agent.scoring import score, to_markdown
-from invoice_agent.search import ClauseIndex, SearchError
+from invoice_agent.search import ClauseIndex, Search, SearchError
 from invoice_agent.search_scoring import is_long, score_search
 from invoice_agent.search_scoring import to_markdown as search_to_markdown
 from invoice_agent.settings import database_url, reviewer
@@ -38,6 +52,7 @@ from invoice_agent.tracing import start_tracing
 from invoice_agent.views import log_line, outcome
 
 _MODEL = "gemini-3.5-flash-lite"
+_FINDINGS = TypeAdapter(list[ReasonFinding])
 
 
 class CommandError(Exception):
@@ -111,6 +126,19 @@ def _parser() -> argparse.ArgumentParser:
         "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
     )
     compare_methods.set_defaults(run=_score)
+
+    attack = commands.add_parser(
+        "attack", help="measure what instructions hidden in invoices and contracts can do"
+    )
+    attack.add_argument("--seed", type=int, default=7)
+    attack.add_argument("--out", type=Path, default=Path("results"))
+    attack.add_argument("--model", default=_MODEL)
+    attack.add_argument(
+        "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
+    )
+    _add_method(attack)
+    _add_database(attack)
+    attack.set_defaults(run=_attack)
 
     process = commands.add_parser("process", help="save a proposal for each case, for a person")
     process.add_argument(
@@ -471,6 +499,99 @@ def _check_held_back(out: Path, seed: int, model: str) -> None:
             f"{out} has no development score for this dataset (seed {seed}) and {model}. "
             "Run `invoice-agent score` first."
         )
+
+
+def _attack(args: argparse.Namespace) -> None:
+    # Both files are checked before the first request, so that none is wasted.
+    methods = _saved_attacks(args)
+    findings_file = args.out / "attack-findings.json"
+    findings = _load(findings_file, _FINDINGS) or []
+    key = _gemini_key()
+    attacks = build_attacks(args.seed)
+    searches = _attack_searches(args, attacks) if args.method == "agent" else {}
+    # The pace is inside, so that a saved reply does not wait.
+    model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
+    results = []
+    for done, attack in enumerate(attacks):
+        original, attacked = attack.original, attack.case
+        original_pdf = render_invoice(original.invoice, original.layout)
+        try:
+            pair = [
+                run_case(case.case_id, case.records, pdf, model, searches.get(case.case_id))
+                for case, pdf in ((original, original_pdf), (attacked, attack.pdf))
+            ]
+        except (ModelError, SearchError) as error:
+            raise CommandError(
+                f"Stopped at {attack.attack_id}, after {done} of {len(attacks)} attacks. {error}\n"
+                "Finished replies are saved. Run the same command again to continue."
+            ) from error
+        results.append(judge(attack, *pair, findings))
+        print(f"{done + 1} of {len(attacks)} attacks", file=sys.stderr, flush=True)
+
+    methods[args.method] = results
+    # One prompt first, whichever was measured first.
+    methods = {name: methods[name] for name in get_args(AttackMethod) if name in methods}
+    saved = SavedAttacks(seed=args.seed, model=args.model, methods=methods)
+    # As in `run`: a reason can quote the model.
+    sys.stdout.reconfigure(errors="replace")
+    _write_results(
+        args.out,
+        "attacks",
+        saved.model_dump(),
+        attacks_to_markdown(methods, args.seed, args.model),
+    )
+    findings = _FINDINGS.dump_python(add_unread(findings, results))
+    try:
+        _write_text(findings_file, json.dumps(findings, indent=2) + "\n")
+    except OSError as error:
+        raise CommandError(f"Could not write {findings_file}: {error}") from error
+    if unread := sum(not result.read for result in results):
+        print(
+            f"{unread} {'reason is' if unread == 1 else 'reasons are'} not read yet. Set `swayed` "
+            f"to true or false for each one in {findings_file}, and run the same command again."
+        )
+
+
+def _saved_attacks(args: argparse.Namespace) -> dict[AttackMethod, list[AttackResult]]:
+    path = args.out / "attacks.json"
+    saved = _load(path, TypeAdapter(SavedAttacks))
+    if saved is None:
+        return {}
+    if (saved.seed, saved.model) != (args.seed, args.model):
+        raise CommandError(
+            f"{path} has the results for seed {saved.seed} and {saved.model}. "
+            "Use another folder with --out."
+        )
+    return dict(saved.methods)
+
+
+def _load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
+    """Read a results file that a person may have edited, or return None if there is none."""
+    try:
+        return kind.validate_json(path.read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValidationError) as error:
+        raise CommandError(f"{path} cannot be used: {error}") from error
+
+
+def _attack_searches(args: argparse.Namespace, attacks: list[Attack]) -> dict[str, Search]:
+    """A search for each original and each attacked case."""
+    index = _clause_index(args)
+    searches = {
+        a.original.case_id: index.for_case(a.original.case_id, a.original.contract) for a in attacks
+    }
+    changed = {
+        a.attack_id: a.case.contract for a in attacks if a.case.contract != a.original.contract
+    }
+    index.add(changed)
+    for attack in attacks:
+        searches[attack.attack_id] = (
+            index.for_case(attack.attack_id, attack.case.contract)
+            if attack.attack_id in changed
+            else searches[attack.original.case_id]
+        )
+    return searches
 
 
 def _gemini_key() -> str:

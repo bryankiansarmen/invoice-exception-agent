@@ -45,6 +45,24 @@ def test_a_case_only_finds_its_own_clauses(database_url):
         assert search("6.3") == list(contract.clauses)
 
 
+def test_adding_a_contract_keeps_the_others(database_url):
+    index = ClauseIndex(database_url, FakeEmbedder(), FakeReranker())
+    old = _contract(("6.3", FREIGHT), ("7.1", LAW))
+    index.build({"case-001": _contract(("6.3", FREIGHT)), "case-002": old})
+    added = {"case-002": _contract(("6.3", "Freight is never owed.")), "case-003": old}
+    index.add(added)
+    for case_id, contract in {"case-001": _contract(("6.3", FREIGHT)), **added}.items():
+        assert index.for_case(case_id, contract)("6.3")[0] == contract.clauses[0]
+    with pytest.raises(SearchError):
+        index.for_case("case-002", old)
+
+
+def test_adding_without_an_index_is_explained(database_url):
+    index = ClauseIndex(database_url, FakeEmbedder(), FakeReranker())
+    with pytest.raises(SearchError, match="invoice-agent index"):
+        index.add({"case-001": _contract(("6.3", FREIGHT))})
+
+
 def test_a_clause_found_by_meaning_alone_is_returned(database_url):
     fillers = [(f"2.{n}", f"Freight notice {n}.") for n in range(1, 31)]
     index = _index(

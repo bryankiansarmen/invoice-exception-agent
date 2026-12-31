@@ -41,6 +41,7 @@ CREATE TABLE invoice_agent.clauses (
 _INSERT = """
 INSERT INTO invoice_agent.clauses (case_id, clause_id, text, embedding) VALUES (%s, %s, %s, %s)
 """
+_DELETE = "DELETE FROM invoice_agent.clauses WHERE case_id = ANY(%s)"
 _STORED = "SELECT clause_id, text FROM invoice_agent.clauses WHERE case_id = %s"
 # One shared word is enough, so the words are joined with "or" instead of "and".
 _KEYWORD = """
@@ -90,20 +91,30 @@ class ClauseIndex:
 
     def build(self, contracts: dict[str, Contract]) -> int:
         """Replace everything that is stored, and return the number of clauses."""
-        clauses = [(case_id, c) for case_id, held in contracts.items() for c in held.clauses]
         # Connects first, so that a database that is off is reported before the slow part.
         with self._connect():
             pass
+        rows = self._rows(contracts)
+        with self._connect() as connection:
+            connection.execute(_CREATE)
+            _insert(connection, rows)
+        return len(rows)
+
+    def add(self, contracts: dict[str, Contract]) -> None:
+        """Replace only the clauses of these cases."""
+        with self._connect() as connection:
+            connection.execute(_STORED, ("",))  # Reports a missing index before the slow part.
+        rows = self._rows(contracts)
+        with self._connect() as connection:
+            connection.execute(_DELETE, (list(contracts),))
+            _insert(connection, rows)
+
+    def _rows(self, contracts: dict[str, Contract]) -> list[tuple[str, str, str, Vector]]:
+        clauses = [(case_id, c) for case_id, held in contracts.items() for c in held.clauses]
         self._load_models()
         texts = list(dict.fromkeys(clause.text for _, clause in clauses))
         vectors = dict(zip(texts, map(Vector, self._embedder.passages(texts)), strict=True))
-        with self._connect() as connection:
-            connection.execute(_CREATE)
-            register_vector(connection)
-            connection.cursor().executemany(
-                _INSERT, [(case_id, c.clause_id, c.text, vectors[c.text]) for case_id, c in clauses]
-            )
-        return len(clauses)
+        return [(case_id, c.clause_id, c.text, vectors[c.text]) for case_id, c in clauses]
 
     def for_case(self, case_id: str, contract: Contract) -> Search:
         with self._connect() as connection:
@@ -159,6 +170,11 @@ class ClauseIndex:
             raise _no_index() from error
         except psycopg.Error as error:
             raise SearchError(explain(error)) from error
+
+
+def _insert(connection: psycopg.Connection, rows: list[tuple[str, str, str, Vector]]) -> None:
+    register_vector(connection)
+    connection.cursor().executemany(_INSERT, rows)
 
 
 def _no_index() -> SearchError:
