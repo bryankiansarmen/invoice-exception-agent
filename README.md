@@ -333,8 +333,10 @@ These environment variables are optional. Set them before `docker compose up`:
 | `TZ` | The time zone of the log, such as `Asia/Manila` (default `UTC`) |
 | `INVOICE_REVIEW_WEB` | A folder with your own copy of the page |
 
-- After an update of this repository, run `docker compose up -d --build --wait`.
-- If the page keeps saying that the server is not running, run `docker compose restart page`.
+- After an update of this repository, or a change to `INVOICE_REVIEW_WEB`, run
+  `docker compose up -d --build --wait`.
+- If the page says that the server is not running, run `docker compose up -d --wait`, not
+  `invoice-agent-server`. If the message stays, run `docker compose restart page`.
 - The page is built from one fixed commit of its repository, which is set in `compose.yaml`.
 
 ### Without Docker
@@ -420,8 +422,8 @@ To decide on the page instead, start the server with the Python environment acti
 invoice-agent-server
 ```
 
-This can't run at the same time as the page in Docker, because both use port 3000. Stop that one with
-`docker compose stop page server`.
+If the page also runs in Docker, stop it first with `docker compose stop page server`, because both use
+port 3000.
 
 If you installed this project before the server was added, run `pip install -e ".[dev]"` once more first.
 Then follow the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web) to start the page.

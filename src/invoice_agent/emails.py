@@ -45,7 +45,12 @@ def draft_email(
 
     # A clause can permit a difference. Then it is not a problem to report.
     problems = [d for d in differences if d.billed != d.allowed]
-    findings = [_FINDINGS[result.exception_type]] if result.exception_type in _FINDINGS else []
+    permitted_tax = (
+        result.exception_type == ExceptionType.TAX_TOTAL and differences and not problems
+    )
+    findings = []
+    if result.exception_type in _FINDINGS and not permitted_tax:
+        findings.append(_FINDINGS[result.exception_type])
     findings += [f"{d.label}: billed {d.billed}, allowed {d.allowed}" for d in problems]
     number = _one_line(invoice.number)
     note = ""

@@ -80,6 +80,12 @@ def test_problems_that_the_differences_do_not_explain(kind, text):
     assert text in _draft(100_800, exception_type=ExceptionType(kind)).body
 
 
+def test_tax_that_a_clause_permits_is_not_a_problem():
+    changes = {"clause_id": "11.3", "exception_type": ExceptionType.TAX_TOTAL}
+    email = _draft(None, "Late.", as_proposed=False, differences=(PERMITTED,), **changes)
+    assert "What we found" not in email.body and email.note == ""
+
+
 def test_no_clause_is_not_mentioned():
     assert "Contract:" not in _draft(100_800).body
 

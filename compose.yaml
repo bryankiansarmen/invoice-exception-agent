@@ -36,6 +36,8 @@ services:
   # It shares the page's network, so it still listens on 127.0.0.1 only and has no port of its own.
   server:
     build: .
+    # The same image as `app`, so `docker compose up --build` updates both.
+    image: ${COMPOSE_PROJECT_NAME}-app
     entrypoint: ["invoice-agent-server"]
     network_mode: "service:page"
     environment:
@@ -63,6 +65,7 @@ services:
   # Not started by `docker compose up`. Use `docker compose run --rm app index`, for example.
   app:
     build: .
+    image: ${COMPOSE_PROJECT_NAME}-app
     profiles: [app]
     environment:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
