@@ -9,17 +9,12 @@ from pydantic import ValidationError
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
 
+from invoice_agent import prompts
 from invoice_agent.base import Record
 from invoice_agent.llm import Message, Model, Reply, Request
 from invoice_agent.models import CaseRecords, Charge, Invoice, InvoiceLine
 from invoice_agent.money import format_php, parse_php
 
-_SYSTEM = """\
-Copy this supplier invoice into the fields. Copy every value as it is printed, even if it looks
-wrong.
-Do not calculate, correct or fill in anything. If the invoice shows no order number, use null.
-A charge is an amount listed between the item lines and the subtotal, such as freight.
-"""
 _NOTHING = {"", "-", "n/a", "none", "null"}
 _AMOUNT = re.compile(r"PHP [\d,]+\.\d{2}")
 _ORDER_NUMBER = re.compile(r"\bPO-\d+\b")
@@ -64,7 +59,7 @@ def extract_invoice(pdf: bytes, records: CaseRecords, model: Model) -> tuple[Inv
     text = _text(pdf)
     reply = model.generate(
         Request(
-            system=_SYSTEM,
+            system=prompts.EXTRACT_INVOICE,
             messages=(Message(role="user", text="Copy this invoice.", pdf=pdf),),
             output_schema=_Printed.model_json_schema(),
         )

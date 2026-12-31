@@ -86,3 +86,12 @@ def _check_ids(answers: list[Answer], predictions: list[Prediction]) -> None:
 def to_cell(rate: Rate) -> str:
     percent = f"{rate.correct / rate.total:.1%}" if rate.total else "n/a"
     return f"{rate.correct}/{rate.total} ({percent})"
+
+
+def to_checks(answer: Answer, payable: int | None, clause_id: str | None) -> dict[str, bool]:
+    """How one case went. There is no amount if a person has to decide."""
+    checks = {"amount_correct": payable == answer.payable, "sent_to_person": payable is None}
+    # As in the table: only cases that have a clause to cite.
+    if answer.clause_id is not None:
+        checks["clause_correct"] = clause_id == answer.clause_id
+    return checks

@@ -71,6 +71,10 @@ services:
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres
       OTEL_EXPORTER_OTLP_ENDPOINT: http://phoenix:6006
+      # Optional. Without them, nothing goes to Langfuse.
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
       FASTEMBED_CACHE_PATH: /models
       INVOICE_AGENT_REVIEWER: ${INVOICE_AGENT_REVIEWER:-}
       # The log shows local times.

@@ -44,7 +44,7 @@ invoice-agent-server = "invoice_agent.server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-invoice_agent = ["demo_cases.json"]
+invoice_agent = ["demo_cases.json", "prompts.lock.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -3,7 +3,7 @@ import pytest
 from invoice_agent.baseline import predict
 from invoice_agent.generator import generate
 from invoice_agent.models import Answer, ExceptionType, Prediction
-from invoice_agent.scoring import Rate, score, to_markdown
+from invoice_agent.scoring import Rate, score, to_checks, to_markdown
 
 CASES = generate(7)
 ANSWERS = [answer for _, answer in CASES]
@@ -92,3 +92,19 @@ def test_table_shows_counts_beside_percentages():
     table = to_markdown(score(answers, predictions), seed=7)
     assert "5/8 (62.5%)" in table
     assert "0/0 (n/a)" in table
+
+
+def test_the_checks_of_one_case():
+    with_clause = make_answer("case-001", "dev", ExceptionType.UNIT_PRICE, True)
+    assert to_checks(with_clause, with_clause.payable, with_clause.clause_id) == {
+        "amount_correct": True,
+        "clause_correct": True,
+        "sent_to_person": False,
+    }
+    assert to_checks(with_clause, None, None) == {
+        "amount_correct": False,
+        "clause_correct": False,
+        "sent_to_person": True,
+    }
+    without_clause = make_answer("case-002", "dev", ExceptionType.CLEAN)
+    assert "clause_correct" not in to_checks(without_clause, without_clause.payable, None)

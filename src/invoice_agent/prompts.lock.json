@@ -1,0 +1,14 @@
+{
+  "extract-invoice": {
+    "hash": "7e872f48d61390247827b1383d9d5e2c0f0f2185a9406bde7281a91db9751f3b",
+    "version": 1
+  },
+  "read-whole-contract": {
+    "hash": "5de55ae9724f25544ccb5f1493e47370c7e658bc980cf18f112b04c076cace14",
+    "version": 1
+  },
+  "search-contract": {
+    "hash": "c2be53dbf6016fede2e6104521f71884ab0c7eabbc230555796c7b013efa3b93",
+    "version": 1
+  }
+}

@@ -5,13 +5,15 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import get_args
 
 from pydantic import TypeAdapter
 
+from invoice_agent import langfuse_client, prompts
 from invoice_agent.attack_results import (
     AttackMethod,
     AttackResult,
@@ -38,12 +40,22 @@ from invoice_agent.checking import (
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
+from invoice_agent.langfuse_client import (
+    Account,
+    LangfuseError,
+    Score,
+    account_from_environment,
+    send_scores,
+    sync_prompts,
+    trace_exporter,
+)
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
+from invoice_agent.models import Answer
 from invoice_agent.money import amount_from_person, format_php
 from invoice_agent.result import Result
 from invoice_agent.run import run_case, to_text
-from invoice_agent.scoring import score, to_markdown
+from invoice_agent.scoring import score, to_checks, to_markdown
 from invoice_agent.search import ClauseIndex, Search, SearchError
 from invoice_agent.search_scoring import is_long, score_search
 from invoice_agent.search_scoring import to_markdown as search_to_markdown
@@ -58,9 +70,10 @@ from invoice_agent.storage import (
     write_dataset,
 )
 from invoice_agent.tools import search_clauses
-from invoice_agent.tracing import start_tracing
+from invoice_agent.tracing import phoenix_exporter, start_tracing
 from invoice_agent.views import log_line, outcome
 
+_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _MODEL = "gemini-3.5-flash-lite"
 _FINDINGS = TypeAdapter(list[ReasonFinding])
 
@@ -135,6 +148,11 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="score the held-back cases, which can be done only once",
     )
+    compare_methods.add_argument(
+        "--trace",
+        action="store_true",
+        help="send each run and its scores to Langfuse, never for held-back cases",
+    )
     compare_methods.add_argument("--data", type=Path, default=Path("data"))
     _add_database(compare_methods)
     compare_methods.add_argument("--out", type=Path, default=Path("results"))
@@ -143,6 +161,9 @@ def _parser() -> argparse.ArgumentParser:
         "--replies", type=Path, default=Path(".replies/score"), help="saved model replies"
     )
     compare_methods.set_defaults(run=_score)
+
+    sync = commands.add_parser("sync-prompts", help="copy the prompts to Langfuse")
+    sync.set_defaults(run=_sync_prompts)
 
     attack = commands.add_parser(
         "attack", help="measure what instructions hidden in invoices and contracts can do"
@@ -312,11 +333,32 @@ def _run(args: argparse.Namespace) -> None:
     else:
         search = _clause_index(args).for_case(args.case_id, records.contract)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
-    with _tracing():
-        result = run_case(args.case_id, records, pdf, model, search)
+    started = []
+    with _tracing() as scores:
+        result = run_case(
+            args.case_id,
+            records,
+            pdf,
+            model,
+            search,
+            lambda trace_id: started.append((trace_id, datetime.now(UTC))),
+        )
         # A result can quote the model, and a Windows console cannot show every character.
         sys.stdout.reconfigure(errors="replace")
         print(to_text(result), flush=True)
+        # There is no trace if OpenTelemetry is switched off with its own settings.
+        if scores is not None and started:
+            answer = next(a for a in load_answers(args.data) if a.case_id == args.case_id)
+            payable = None if result.status == "needs_person" else result.settlement.payable
+            scores += _to_scores(started.pop(), answer, payable, result.clause_id)
+
+
+def _to_scores(
+    started: tuple[str, datetime], answer: Answer, payable: int | None, clause_id: str | None
+) -> list[Score]:
+    trace_id, time = started
+    checks = to_checks(answer, payable, clause_id)
+    return [Score(trace_id, name, value, time) for name, value in checks.items()]
 
 
 def _check_development(data: Path, case_id: str) -> None:
@@ -327,13 +369,51 @@ def _check_development(data: Path, case_id: str) -> None:
 
 
 @contextmanager
-def _tracing() -> Iterator[None]:
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
-    stop_tracing = start_tracing(endpoint) if endpoint else lambda: None
+def _tracing() -> Iterator[list[Score] | None]:
+    """Send the traces of what runs inside, and the scores that are added to the list.
+
+    There is no list without Langfuse, because Phoenix gets no scores.
+    """
+    exporters = {}
+    if endpoint := os.environ.get(_ENDPOINT, "").strip():
+        exporters[_ENDPOINT] = phoenix_exporter(endpoint)
+    account = _account()
+    if account:
+        exporters[langfuse_client.NAME] = trace_exporter(account)
+    stop_tracing = start_tracing(exporters) if exporters else lambda: set()
+    scores = [] if account else None
     try:
-        yield
+        yield scores
     finally:
-        stop_tracing()  # Last, because it can take a few seconds if nothing receives the trace.
+        # Last, because it can take a few seconds if nothing receives the trace.
+        failed = stop_tracing()
+        if scores and langfuse_client.NAME not in failed:
+            try:
+                send_scores(account, scores)
+            except LangfuseError as error:
+                print(error, file=sys.stderr)
+
+
+def _account() -> Account | None:
+    try:
+        return account_from_environment()
+    except LangfuseError as error:
+        raise CommandError(str(error)) from error
+
+
+def _needed_account() -> Account:
+    if account := _account():
+        return account
+    raise CommandError(f"To use Langfuse, set {', '.join(langfuse_client.SETTINGS)}.")
+
+
+def _sync_prompts(args: argparse.Namespace) -> None:
+    try:
+        versions = sync_prompts(_needed_account(), prompts.LOCK)
+    except LangfuseError as error:
+        raise CommandError(str(error)) from error
+    for name, (version, new) in versions.items():
+        print(f"{name}: version {version}, {'new' if new else 'up to date'}")
 
 
 def _process(args: argparse.Namespace) -> None:
@@ -485,6 +565,12 @@ def _count(cases: int) -> str:
 
 
 def _score(args: argparse.Namespace) -> None:
+    if args.trace and args.held_back:
+        raise CommandError(
+            "Held-back cases are never sent to Langfuse. Use --trace without --held-back."
+        )
+    if args.trace:
+        _needed_account()
     seed = load_seed(args.data)
     split = "held_back" if args.held_back else "dev"
     if args.held_back:
@@ -503,17 +589,30 @@ def _score(args: argparse.Namespace) -> None:
     # The pace is inside, so that a saved reply does not wait.
     model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
     outcomes = [from_rules(predict(case)) for case in cases]
-    # No tracing here, because a trace would show the results of held-back cases.
-    for done, (case_id, (records, pdf)) in enumerate(files.items()):
-        try:
-            for method in ("prompt", "agent"):
-                outcomes.append(measure(case_id, method, records, pdf, model, searches[case_id]))
-        except (ModelError, SearchError) as error:
-            raise CommandError(
-                f"Stopped at {case_id}, after {done} of {len(cases)} cases. {error}\n"
-                "Finished replies are saved. Run the same command again to continue."
-            ) from error
-        print(f"{done + 1} of {len(cases)} cases", file=sys.stderr, flush=True)
+    answer_of = {answer.case_id: answer for answer in answers}
+    started = []
+
+    def on_trace(trace_id: str) -> None:
+        started.append((trace_id, datetime.now(UTC)))
+
+    # Only with --trace, which is refused for held-back cases: a trace would show their results.
+    with _tracing() if args.trace else nullcontext() as scores_to_send:
+        for done, (case_id, (records, pdf)) in enumerate(files.items()):
+            search = searches[case_id]
+            try:
+                for method in ("prompt", "agent"):
+                    result = measure(case_id, method, records, pdf, model, search, on_trace)
+                    outcomes.append(result)
+                    if scores_to_send is not None and started:
+                        scores_to_send += _to_scores(
+                            started.pop(), answer_of[case_id], result.payable, result.clause_id
+                        )
+            except (ModelError, SearchError) as error:
+                raise CommandError(
+                    f"Stopped at {case_id}, after {done} of {len(cases)} cases. {error}\n"
+                    "Finished replies are saved. Run the same command again to continue."
+                ) from error
+            print(f"{done + 1} of {len(cases)} cases", file=sys.stderr, flush=True)
     long = {case_id for case_id, (records, _) in files.items() if is_long(records.contract)}
     try:
         scores = compare(answers, outcomes, long)
