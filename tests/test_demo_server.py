@@ -102,6 +102,27 @@ def test_no_copy_or_an_ended_one(client, database_url, method, path):
         assert _seen(client.request(method, path, headers=headers)) == ENDED
 
 
+@pytest.mark.parametrize(("method", "path"), CASE_ROUTES)
+def test_a_copy_that_ends_during_a_request(client, database_url, monkeypatch, method, path):
+    copy = _start(client)
+    open_copy = Copies.open
+
+    def open_then_end(self, copy_id):
+        store = open_copy(self, copy_id)
+        with psycopg.connect(database_url) as connection:
+            connection.execute(f"DROP SCHEMA copy_{copy_id} CASCADE")
+        return store
+
+    monkeypatch.setattr(Copies, "open", open_then_end)
+    body = {"proposal_id": 1, "amount": "1.00", "reason": "Agreed."}
+    options = {} if method == "GET" else {"json": body}
+    if path.endswith("reject"):
+        body.pop("amount")
+    if path.endswith("approve"):
+        options = {"json": {"proposal_id": 1}}
+    assert _seen(client.request(method, path, headers=copy, **options)) == ENDED
+
+
 def test_the_demo_is_busy(database_url):
     client = _client(database_url, limit=1)
     old = _start(client)
@@ -218,3 +239,13 @@ def test_the_demo_refuses_to_start(changes, named):
     assert named in message
     for value in (OFF, SECRET[:31], CRON_SECRET[:31]):
         assert value not in done.stderr
+
+
+@pytest.mark.parametrize(
+    "url", ["'postgresql://u:HUNTER2@h.example/db'", "postgresql://u:HUN%TER2@h.example/db"]
+)
+def test_a_mistyped_database_address_is_not_shown(url):
+    done = _load({"DATABASE_URL": url})
+    assert done.returncode != 0
+    assert "DATABASE_URL" in done.stderr.strip().splitlines()[-1]
+    assert "HUN" not in done.stderr

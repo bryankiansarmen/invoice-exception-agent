@@ -47,6 +47,10 @@ class NotSaved(CaseError):
     """The case is not saved, or no case is."""
 
 
+class NoTables(NotSaved):
+    """The schema has no cases, or does not exist."""
+
+
 class DatabaseProblem(CaseError):
     """The database could not be used."""
 
@@ -347,7 +351,7 @@ class CaseStore:
             with psycopg.connect(self._url, connect_timeout=self._connect_timeout) as raw:
                 yield _Connection(raw, self._schema)
         except psycopg.errors.UndefinedTable as error:
-            raise NotSaved("No cases are saved yet. Run `invoice-agent process` first.") from error
+            raise NoTables("No cases are saved yet. Run `invoice-agent process` first.") from error
         except psycopg.Error as error:
             raise DatabaseProblem(explain(error)) from error
 

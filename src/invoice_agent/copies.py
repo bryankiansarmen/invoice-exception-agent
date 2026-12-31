@@ -8,7 +8,7 @@ from contextlib import contextmanager, suppress
 import psycopg
 from psycopg import sql
 
-from invoice_agent.cases import CaseStore, DatabaseProblem
+from invoice_agent.cases import CaseStore, DatabaseProblem, NoTables
 from invoice_agent.database import explain
 from invoice_agent.demo_cases import fill
 
@@ -40,6 +40,18 @@ class Busy(Exception):
 
 class NoCopy(Exception):
     """There is no such copy, or it has ended."""
+
+
+class _CopyStore(CaseStore):
+    """The cases of one copy, which can be removed between two statements."""
+
+    @contextmanager
+    def _connect(self) -> Iterator:
+        try:
+            with super()._connect() as connection:
+                yield connection
+        except NoTables as error:
+            raise NoCopy from error
 
 
 class Copies:
@@ -108,7 +120,7 @@ class Copies:
             return True
 
     def _store(self, copy_id: str) -> CaseStore:
-        return CaseStore(self._url, _schema(copy_id), _CONNECT_TIMEOUT)
+        return _CopyStore(self._url, _schema(copy_id), _CONNECT_TIMEOUT)
 
     @contextmanager
     def _connect(self) -> Iterator[psycopg.Connection]:
