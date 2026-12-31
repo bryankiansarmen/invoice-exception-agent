@@ -172,12 +172,16 @@ def send_scores(account: Account, scores: Sequence[Score]) -> None:
         )
         if answer.status_code == 202:
             return
+        problem = f"status {answer.status_code}"
         rejected = answer.json()["rejected"] if answer.status_code == 207 else None
-    # A ValueError is an answer that is not JSON. The error is not shown: it may quote the request.
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+    # Only the kind of error is shown, because its text may quote the request.
+    except (httpx.HTTPError, httpx.InvalidURL) as error:
+        problem, rejected = type(error).__name__, None
+    except (ValueError, KeyError, TypeError):  # The answer does not say how many.
         rejected = None
-    if rejected is None:
-        raise LangfuseError(
-            "Could not send the scores to Langfuse. This does not change the result."
-        )
-    raise LangfuseError(f"Langfuse did not accept {rejected} of {len(body)} scores.")
+    if rejected is not None:
+        raise LangfuseError(f"Langfuse did not accept {rejected} of {len(body)} scores.")
+    # "Confirm", because they can have arrived even if the answer did not.
+    raise LangfuseError(
+        f"Langfuse did not confirm the scores ({problem}). This does not change the result."
+    )

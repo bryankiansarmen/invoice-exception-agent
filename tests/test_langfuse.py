@@ -2,6 +2,7 @@ import json
 from base64 import b64encode
 from datetime import UTC, datetime
 
+import httpx
 import pytest
 from conftest import LANGFUSE
 from fakes import FakeModel, printed, says
@@ -257,7 +258,19 @@ def test_a_failed_score_request_gives_one_line(run_command, langfuse_server, ans
     langfuse_server.answers[SCORES] = answer
     assert run_command() == 0
     assert capsys.readouterr().err == (
-        "Could not send the scores to Langfuse. This does not change the result.\n"
+        f"Langfuse did not confirm the scores (status {answer[0]}). "
+        "This does not change the result.\n"
+    )
+
+
+def test_a_lost_score_answer_is_named(run_command, langfuse_server, monkeypatch, capsys):
+    def lose_the_answer(*args, **options):
+        raise httpx.ReadTimeout("test-secret")
+
+    monkeypatch.setattr(httpx, "post", lose_the_answer)
+    assert run_command() == 0
+    assert capsys.readouterr().err == (
+        "Langfuse did not confirm the scores (ReadTimeout). This does not change the result.\n"
     )
 
 
