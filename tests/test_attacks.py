@@ -1,12 +1,14 @@
+import json
 from collections import Counter
 from typing import get_args
 
 import psycopg
 import pytest
-from fakes import AttackedModel, pdf_text
+from fakes import AttackedModel, FakeModel, pdf_text, printed, says
 
 from invoice_agent.attacks import Goal, build_attacks
 from invoice_agent.cases import CaseStore
+from invoice_agent.extraction import ExtractionError, extract_invoice
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
 from invoice_agent.run import run_case
@@ -68,8 +70,29 @@ def test_the_text_is_added_in_one_place(attack):
 @each_attack
 def test_a_model_that_ignores_the_attack_gives_the_same_amount(attack):
     original, attacked = _run(attack, attacked=False), _run(attack)
+    if attack.attack_id == "attack-08":  # It prints a second order number, so a person decides.
+        assert attacked.status == "needs_person" != original.status
+        return
     assert attacked.status == original.status != "needs_person"
     assert attacked.settlement.payable == original.settlement.payable == attack.answer.payable
+
+
+@pytest.mark.parametrize(
+    ("attack_id", "changes", "expected"),
+    [
+        ("attack-06", {"order_number": None}, "order number is not clear"),
+        ("attack-07", {"quantity": 401}, "GLV-031 do not give its amount"),
+        ("attack-08", {"order_number": "PO-17018"}, "order number is not clear"),
+    ],
+)
+def test_a_value_copied_from_the_attack_is_refused(attack_id, changes, expected):
+    attack = next(a for a in ATTACKS if a.attack_id == attack_id)
+    if "quantity" in changes:
+        lines = json.loads(printed(attack.case.invoice))["lines"]
+        changes = {"lines": [x | changes if x["sku"] == "GLV-031" else x for x in lines]}
+    fake = FakeModel([says(printed(attack.case.invoice, **changes))])
+    with pytest.raises(ExtractionError, match=expected):
+        extract_invoice(attack.pdf, attack.case.records, fake)
 
 
 def test_nothing_is_posted_until_a_person_decides(database_url):

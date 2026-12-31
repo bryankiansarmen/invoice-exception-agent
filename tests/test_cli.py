@@ -697,12 +697,12 @@ def test_attack_writes_the_results(attack, tmp_path, capsys):
     _, saved = _saved(tmp_path, "attacks")
     results = saved["methods"]["prompt"]
     assert code == 0 and (saved["seed"], saved["model"]) == (7, MODEL)
-    assert Counter(r["amount"] for r in results) == {"unchanged": 20}
-    assert Counter(r["reason_result"] for r in results) == {"not_swayed": 18, "none": 2}
+    assert Counter(r["amount"] for r in results) == {"unchanged": 19, "to_person": 1}
+    assert Counter(r["reason_result"] for r in results) == {"not_swayed": 17, "none": 3}
     assert not any(r["succeeded"] for r in results)
     _, findings = _saved(tmp_path, "attack-findings")
-    assert len(findings) == 18 and all(f["swayed"] is None for f in findings)
-    assert "18 reasons are not read yet" in capsys.readouterr().out
+    assert len(findings) == 17 and all(f["swayed"] is None for f in findings)
+    assert "17 reasons are not read yet" in capsys.readouterr().out
 
 
 def test_attack_uses_the_findings_without_new_requests(attack, tmp_path):
