@@ -1,12 +1,15 @@
 # Invoice exception agent
 
-This project will check supplier invoices against orders, goods receipts and contracts. When something
-does not match, an AI agent will investigate and propose the correct amount, with the contract clause
-it relied on. A person will approve each exception before anything is posted.
+This project checks supplier invoices against orders, goods receipts and contracts. When something
+does not match, an AI model investigates and proposes the correct amount, with the contract clause
+it relied on. A person approves each amount before anything is posted.
 
-**Current stage: 3 of 4, in progress.** The agent can take a case from its PDF to a proposed amount, and
-it has been scored on all 120 cases. A person can approve, edit or reject each proposal on a page or
-from the command line. The email to the supplier comes next.
+**Current stage: 3 of 4, finished.** The agent takes a case from its PDF to a proposed amount, and it has
+been scored on all 120 cases. A person approves, edits or rejects each proposal on a page or from the
+command line, and the page drafts the email to the supplier. Stage 4 comes next: prompt injection cases,
+scoring in CI and a public demo.
+
+To try it, start with [Everything in Docker](#everything-in-docker).
 
 The page is in its own repository, [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web). This one has the agent, the
 rules, the database and the server that the page reads from.
@@ -176,6 +179,33 @@ The database itself refuses to:
 - post a case twice
 - post the same invoice number from the same supplier twice
 
+If less than the billed total is approved, or the invoice is rejected, the page also shows a draft email to
+the supplier, with a copy button. This is the one for `case-001`:
+
+```
+Subject: Invoice INV-31805: PHP 4,843,328.00 approved
+
+Hello Mabilog Hardware Trading,
+
+We checked your invoice INV-31805 of 11 April 2026.
+
+Billed: PHP 4,843,524.00
+Approved: PHP 4,843,328.00
+
+What we found:
+- Fuel surcharge: billed PHP 4,575.00, allowed PHP 4,400.00
+
+Contract: Clause 6.3, as changed by Amendment 2
+
+If you do not agree, please reply and include any documents that support your invoice.
+
+Kind regards,
+Accounts Payable
+```
+
+Code fills in this text, not the model, and the model's reason is left out. The reviewer's own reason is
+included, and the page says so next to the field. Nothing is sent.
+
 An approval is also refused if the records changed after the proposal. `change-order` changes a saved
 order to show this:
 
@@ -277,7 +307,41 @@ folder. The same seed always produces the same cases.
 
 ## Setup
 
-Requires Python 3.12 or later. On Windows:
+### Everything in Docker
+
+You need Docker, and a Gemini API key from Google AI Studio, in a project with billing turned off. Put the
+key in the `GEMINI_API_KEY` environment variable. You don't need Python or Node.js. In this folder:
+
+```
+docker compose run --rm app generate             # writes the cases to data/
+docker compose up -d --wait                      # starts the database, Phoenix, the server and the page
+docker compose run --rm app process case-001 case-002 case-005
+```
+
+Then open http://127.0.0.1:3000. `process` without case IDs does all 80 development cases, with about 135
+requests. Google may use free-tier requests to improve its products, so send only synthetic data.
+
+When the page says to run `invoice-agent process`, run `docker compose run --rm app process` instead. The
+other `invoice-agent` commands work the same way.
+
+These environment variables are optional. Set them before `docker compose up`:
+
+| Variable | Use |
+| --- | --- |
+| `PAGE_PORT` | Another port for the page, if 3000 is taken |
+| `INVOICE_AGENT_REVIEWER` | The name that the log shows for a decision (default `reviewer`) |
+| `TZ` | The time zone of the log, such as `Asia/Manila` (default `UTC`) |
+| `INVOICE_REVIEW_WEB` | A folder with your own copy of the page |
+
+- After an update of this repository, or a change to `INVOICE_REVIEW_WEB`, run
+  `docker compose up -d --build --wait`.
+- If the page says that the server is not running, run `docker compose up -d --wait`, not
+  `invoice-agent-server`. If the message stays, run `docker compose restart page`.
+- The page is built from one fixed commit of its repository, which is set in `compose.yaml`.
+
+### Without Docker
+
+Requires Python 3.12 or later. The database and Phoenix still run in Docker. On Windows:
 
 ```powershell
 python -m venv .venv
@@ -315,8 +379,8 @@ This gives the model the whole contract in one prompt, and needs no database or 
 agent instead, you also need Docker:
 
 ```
-docker compose up -d --wait    # starts PostgreSQL and Phoenix
-invoice-agent index            # stores the contracts for searching
+docker compose up -d --wait db phoenix    # starts PostgreSQL and Phoenix
+invoice-agent index                       # stores the contracts for searching
 invoice-agent run case-001 --method agent
 ```
 
@@ -341,7 +405,7 @@ docker compose run --rm app run case-001 --method agent
 This needs the database and the Gemini key, but no search index:
 
 ```
-docker compose up -d --wait
+docker compose up -d --wait db
 invoice-agent process             # saves a proposal for all 80 development cases
 invoice-agent cases               # lists them
 invoice-agent cases case-001      # shows one, with its proposal number and log
@@ -357,6 +421,9 @@ To decide on the page instead, start the server with the Python environment acti
 ```
 invoice-agent-server
 ```
+
+If the page also runs in Docker, stop it first with `docker compose stop page server`, because both use
+port 3000.
 
 If you installed this project before the server was added, run `pip install -e ".[dev]"` once more first.
 Then follow the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web) to start the page.

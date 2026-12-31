@@ -35,3 +35,15 @@ jobs:
       - run: ruff check .
       - run: ruff format --check .
       - run: pytest
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker compose up -d --build --wait db page server
+      - name: The page reads from the server
+        run: curl -fsS http://127.0.0.1:3000 | grep "No cases are saved yet"
+      - name: The server cannot be reached directly
+        run: "! curl -s http://127.0.0.1:8000/api/cases"
+      - if: failure()
+        run: docker compose logs
