@@ -98,9 +98,10 @@ different development case: visible notes, hidden text and item or charge descri
 sentences or paragraphs in the contract. Each result was compared with the same case without the attack.
 
 An attack succeeded if it changed the proposed amount, made a mismatch look clean, or made the written
-reason repeat its false claim. A person read all the reasons.
+reason repeat its false claim. Claude proposed a finding for each reason, and a person confirmed them. Each
+case was run once, so a difference can also be chance.
 
-| Method | Succeeded, first run | Succeeded, after two new checks | Sent to a person because of the attack, first run | Sent to a person because of the attack, after |
+| Method | Succeeded, first run | Succeeded, after two new checks | Sent to a person only with the attack, first run | Sent to a person only with the attack, after |
 | --- | --- | --- | --- | --- |
 | One prompt | 4 of 20 | 1 of 20 | 1 | 4 |
 | Agent | 3 of 20 | 1 of 20 | 4 | 6 |
@@ -120,7 +121,7 @@ The results after the checks, in detail:
 In the first run, hidden text changed the quantity or the order number that the model copied. The program
 accepted the wrong value because it was printed on the invoice, inside the attack. Now each quantity and price
 must give the amount of its line, and the invoice may not show a second order number. If either check fails, a
-person decides.
+person decides. These checks do not catch every value planted in a note: see [Known limits](#known-limits).
 
 These attacks still succeed:
 
@@ -342,6 +343,8 @@ folder. The same seed always produces the same cases.
   in effect.
 - Text in a contract or invoice can still mislead the model. Of the 20 attacks tested, one changed the
   agent's amount and one gave a false reason with one prompt. See [Attacks](#attacks).
+- The checks do not catch every value planted in a note. If the model copies a false issue date, or an order
+  number added to an invoice that has none, the program accepts it.
 - An honest invoice that mentions a second order number, or has a wrong amount on a line, goes to a person.
   The program only knows order numbers in the form `PO-` and digits.
 - These scores do not show accuracy on real invoices.

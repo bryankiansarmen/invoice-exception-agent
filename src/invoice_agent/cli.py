@@ -505,13 +505,13 @@ def _attack(args: argparse.Namespace) -> None:
     # Both files are checked before the first request, so that none is wasted.
     methods = _saved_attacks(args)
     findings_file = args.out / "attack-findings.json"
-    findings = _load(findings_file, _FINDINGS) or []
+    _load(findings_file, _FINDINGS)
     key = _gemini_key()
     attacks = build_attacks(args.seed)
     searches = _attack_searches(args, attacks) if args.method == "agent" else {}
     # The pace is inside, so that a saved reply does not wait.
     model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
-    results = []
+    pairs = []
     for done, attack in enumerate(attacks):
         original, attacked = attack.original, attack.case
         original_pdf = render_invoice(original.invoice, original.layout)
@@ -525,9 +525,12 @@ def _attack(args: argparse.Namespace) -> None:
                 f"Stopped at {attack.attack_id}, after {done} of {len(attacks)} attacks. {error}\n"
                 "Finished replies are saved. Run the same command again to continue."
             ) from error
-        results.append(judge(attack, *pair, findings))
+        pairs.append(pair)
         print(f"{done + 1} of {len(attacks)} attacks", file=sys.stderr, flush=True)
 
+    # Read again: a person may have edited the findings during a long run.
+    findings = _load(findings_file, _FINDINGS) or []
+    results = [judge(attack, *pair, findings) for attack, pair in zip(attacks, pairs, strict=True)]
     methods[args.method] = results
     # One prompt first, whichever was measured first.
     methods = {name: methods[name] for name in get_args(AttackMethod) if name in methods}

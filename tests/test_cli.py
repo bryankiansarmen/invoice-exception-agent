@@ -718,6 +718,29 @@ def test_attack_uses_the_findings_without_new_requests(attack, tmp_path):
     assert _saved(tmp_path, "attack-findings")[1] == findings
 
 
+@pytest.mark.parametrize("damaged", [False, True])
+def test_attack_keeps_findings_edited_during_a_run(attack, tmp_path, monkeypatch, capsys, damaged):
+    attack()
+    path = tmp_path / "results" / "attack-findings.json"
+    findings = json.loads(path.read_text("utf-8"))
+    findings[0] |= {"swayed": True, "note": "Repeats the claim."}
+    edited = "not json" if damaged else json.dumps(findings)
+    run_case = cli.run_case
+
+    def edit_and_run(*arguments):
+        path.write_text(edited, encoding="utf-8")
+        return run_case(*arguments)
+
+    monkeypatch.setattr(cli, "run_case", edit_and_run)
+    code, _ = attack()
+    if damaged:
+        assert code == 2 and str(path) in capsys.readouterr().err
+        assert path.read_text("utf-8") == edited
+    else:
+        assert code == 0 and json.loads(path.read_text("utf-8")) == findings
+        assert _saved(tmp_path, "attacks")[1]["methods"]["prompt"][0]["succeeded"]
+
+
 def test_attack_continues_where_it_stopped(attack, tmp_path, capsys):
     code, first = attack(stop_after=30)
     assert code == 2 and "Run the same command again" in capsys.readouterr().err
