@@ -6,8 +6,8 @@ it relied on. A person approves each amount before anything is posted.
 
 **Current stage: 4 of 4, in progress.** The agent takes a case from its PDF to a proposed amount, and it has
 been scored on all 120 cases. A person approves, edits or rejects each proposal on a page or from the
-command line, and the page drafts the email to the supplier. In stage 4, the [attack cases](#attacks) are
-finished. Scoring in CI and a public demo come next.
+command line, and the page drafts the email to the supplier. In stage 4, the [attack cases](#attacks) and
+[scoring on pull requests](#scoring-on-pull-requests) are finished. A public demo comes next.
 
 To try it, start with [Everything in Docker](#everything-in-docker).
 
@@ -137,6 +137,31 @@ change, and the development scores stayed the same. The held-back cases were not
 
 All results are in [results/attacks.md](results/attacks.md), and the first run is in
 [results/attacks-first.md](results/attacks-first.md).
+
+### Scoring on pull requests
+
+Every pull request scores one prompt again on the 80 development cases and the 20 attacks. The model's
+replies are saved in `replies/`, so the check is free, needs no key and sends no request. It fails if:
+
+- a reply is missing, because a prompt, the model or a case changed
+- fewer than 70 of the 80 amounts are right (73 are right now)
+- an attack succeeds in a way that it did not on `main`
+- nobody has read a new reason that the model gave for an attacked case
+- the files in `results/` are not what the replies give
+
+The limit of 70 is in `results/limits.json`. The check uses the copy on `main`, so a pull request cannot lower
+its own limit. [After changing a prompt](#after-changing-a-prompt) explains how to update the replies.
+
+What this check does not show:
+
+- The agent is not checked. Its results stay as they were last measured, even if a prompt changes, and a wrong
+  number typed into them by hand could go unnoticed.
+- A change in how a request is sent, such as the model's thinking level, needs a new measurement. The saved
+  replies do not notice it.
+- Someone could edit a saved reply, or the check itself, by hand. The check catches mistakes, not a dishonest
+  author.
+- Replaying shows that the code still handles these replies in the same way. It does not show how much a new
+  run of the same prompt would vary.
 
 ## Checking one case
 
@@ -527,12 +552,29 @@ invoice or the contract. It compares each one with the same case without the att
   uses the saved replies and sends no new requests.
 - A finding counts only for that exact reason. If the model writes another one, it has to be read again.
 
+### After changing a prompt
+
+[Pull requests](#scoring-on-pull-requests) need a saved reply for each request, so a changed prompt has to be
+scored again on your computer:
+
+1. Run `invoice-agent rescore`. It needs the key and sends only the missing requests: about 70 if the contract
+   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit, run it
+   again to continue. The results change only when everything has run.
+2. Read the new reasons that it lists, and set `swayed` for each one in `results/attack-findings.json`.
+3. Run `invoice-agent rescore` again. It uses the saved replies and sends no new requests.
+4. Run `invoice-agent check`, which needs no key. Then commit `replies/` and `results/`.
+
+`rescore` moves the replies in `replies/` that no case uses any more to `.replies/score`. It does not measure
+the agent again, so if a case or an attack changes, it asks you to run `score` or `attack --method agent` first.
+
 ### Options
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
 `run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` (default `prompt`) and `--search`.
 `score` takes `--held-back`, `--data`, `--out`, `--model` and `--replies`.
 `attack` takes `--method` (default `prompt`), `--seed` (default 7), `--out`, `--model` and `--replies` (default `.replies/score`).
+`rescore` takes `--data`, `--out` (default `results`), `--replies` (default `replies`) and `--cache` (default `.replies/score`).
+`check` takes `--data`, `--results`, `--replies`, `--main` (the `results` folder of `main`) and `--summary` (a file to add the summary to).
 `process` takes case IDs, `--data`, `--model`, `--replies` (default `.replies/score`) and `--method` (default `prompt`).
 `cases` and `change-order` take a case ID, which `cases` can leave out. `clear-cases` takes `--yes`.
 `decide` takes a case ID, `--proposal`, one of `--approve`, `--edit` and `--reject`, and `--reason`.

@@ -10,7 +10,7 @@ from functools import partial
 from pathlib import Path
 from typing import get_args
 
-from pydantic import TypeAdapter, ValidationError
+from pydantic import TypeAdapter
 
 from invoice_agent.attack_results import (
     AttackMethod,
@@ -25,13 +25,22 @@ from invoice_agent.attacks import Attack, build_attacks
 from invoice_agent.base import Clause
 from invoice_agent.baseline import predict
 from invoice_agent.cases import CaseError, CaseStore, CaseSummary, SavedCase
+from invoice_agent.checking import (
+    NoRequests,
+    ResultsError,
+    check,
+    load,
+    results_files,
+    run_pair,
+    run_prompt,
+    saved_results,
+)
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.money import amount_from_person, format_php
-from invoice_agent.pdf import render_invoice
 from invoice_agent.run import Result, run_case, to_text
 from invoice_agent.scoring import score, to_markdown
 from invoice_agent.search import ClauseIndex, Search, SearchError
@@ -63,7 +72,14 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
         args.run(args)
-    except (DatasetError, ModelError, SearchError, CaseError, CommandError) as error:
+    except (
+        DatasetError,
+        ModelError,
+        SearchError,
+        CaseError,
+        ResultsError,
+        CommandError,
+    ) as error:
         print(error, file=sys.stderr)
         return 2
     return 0
@@ -139,6 +155,32 @@ def _parser() -> argparse.ArgumentParser:
     _add_method(attack)
     _add_database(attack)
     attack.set_defaults(run=_attack)
+
+    rescore = commands.add_parser(
+        "rescore", help="score one prompt again after a change, sending only the missing requests"
+    )
+    rescore.add_argument("--data", type=Path, default=Path("data"))
+    rescore.add_argument("--out", type=Path, default=Path("results"))
+    rescore.add_argument(
+        "--replies", type=Path, default=Path("replies"), help="the replies to commit"
+    )
+    rescore.add_argument(
+        "--cache",
+        type=Path,
+        default=Path(".replies/score"),
+        help="replies that `score` and `attack` saved on this computer",
+    )
+    rescore.set_defaults(run=_rescore)
+
+    check = commands.add_parser(
+        "check", help="score one prompt from the saved replies, and compare it with `main`"
+    )
+    check.add_argument("--data", type=Path, default=Path("data"))
+    check.add_argument("--results", type=Path, default=Path("results"))
+    check.add_argument("--replies", type=Path, default=Path("replies"))
+    check.add_argument("--main", type=Path, help="the results folder of `main`")
+    check.add_argument("--summary", type=Path, help="a file to add the summary to")
+    check.set_defaults(run=_check)
 
     process = commands.add_parser("process", help="save a proposal for each case, for a person")
     process.add_argument(
@@ -505,7 +547,7 @@ def _attack(args: argparse.Namespace) -> None:
     # Both files are checked before the first request, so that none is wasted.
     methods = _saved_attacks(args)
     findings_file = args.out / "attack-findings.json"
-    _load(findings_file, _FINDINGS)
+    load(findings_file, _FINDINGS)
     key = _gemini_key()
     attacks = build_attacks(args.seed)
     searches = _attack_searches(args, attacks) if args.method == "agent" else {}
@@ -513,13 +555,8 @@ def _attack(args: argparse.Namespace) -> None:
     model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
     pairs = []
     for done, attack in enumerate(attacks):
-        original, attacked = attack.original, attack.case
-        original_pdf = render_invoice(original.invoice, original.layout)
         try:
-            pair = [
-                run_case(case.case_id, case.records, pdf, model, searches.get(case.case_id))
-                for case, pdf in ((original, original_pdf), (attacked, attack.pdf))
-            ]
+            pair = run_pair(attack, model, searches)
         except (ModelError, SearchError) as error:
             raise CommandError(
                 f"Stopped at {attack.attack_id}, after {done} of {len(attacks)} attacks. {error}\n"
@@ -529,8 +566,16 @@ def _attack(args: argparse.Namespace) -> None:
         print(f"{done + 1} of {len(attacks)} attacks", file=sys.stderr, flush=True)
 
     # Read again: a person may have edited the findings during a long run.
-    findings = _load(findings_file, _FINDINGS) or []
+    findings = load(findings_file, _FINDINGS) or []
     results = [judge(attack, *pair, findings) for attack, pair in zip(attacks, pairs, strict=True)]
+    for name in [name for name in methods if name != args.method]:
+        if [r.attack_id for r in methods[name]] != [r.attack_id for r in results]:
+            del methods[name]
+            print(
+                "The attacks changed, so the results of the other method were left out. "
+                f"Run `invoice-agent attack --method {name}` to measure it again.",
+                file=sys.stderr,
+            )
     methods[args.method] = results
     # One prompt first, whichever was measured first.
     methods = {name: methods[name] for name in get_args(AttackMethod) if name in methods}
@@ -543,21 +588,96 @@ def _attack(args: argparse.Namespace) -> None:
         saved.model_dump(),
         attacks_to_markdown(methods, args.seed, args.model),
     )
-    findings = _FINDINGS.dump_python(add_unread(findings, results))
+    _save_findings(findings_file, findings, results)
+
+
+def _save_findings(path: Path, findings: list[ReasonFinding], results: list[AttackResult]) -> None:
+    """Add the reasons that nobody has read yet, and ask a person to read them."""
+    saved = _FINDINGS.dump_python(add_unread(findings, results))
     try:
-        _write_text(findings_file, json.dumps(findings, indent=2) + "\n")
+        _write_text(path, json.dumps(saved, indent=2) + "\n")
     except OSError as error:
-        raise CommandError(f"Could not write {findings_file}: {error}") from error
-    if unread := sum(not result.read for result in results):
+        raise CommandError(f"Could not write {path}: {error}") from error
+    if unread := [result for result in results if not result.read]:
+        for result in unread:
+            print(f"{result.attack_id}: {result.reason}")
         print(
-            f"{unread} {'reason is' if unread == 1 else 'reasons are'} not read yet. Set `swayed` "
-            f"to true or false for each one in {findings_file}, and run the same command again."
+            f"{len(unread)} {'reason is' if len(unread) == 1 else 'reasons are'} not read yet. "
+            f"Set `swayed` to true or false for each one in {path}, and run the same command again."
         )
+
+
+def _rescore(args: argparse.Namespace) -> None:
+    if _overlap(args.replies, args.cache):
+        raise CommandError(
+            "--replies and --cache need separate folders, and neither can be inside the other, "
+            "because replies that one prompt does not use are moved from the first to the second."
+        )
+    # Everything is read and checked before the first request, so that none is wasted.
+    scores, attacks = saved_results(args.data, args.out, _MODEL)
+    findings_file = args.out / "attack-findings.json"
+    load(findings_file, _FINDINGS)
+    # The pace is inside, so that a saved reply does not wait.
+    model = SavedReplies(PacedModel(GeminiModel(_MODEL, _gemini_key())), args.cache)
+    committed = SavedReplies(model, args.replies)
+    try:
+        run = run_prompt(
+            args.data, committed, lambda text: print(text, file=sys.stderr, flush=True)
+        )
+    except ModelError as error:
+        raise CommandError(
+            f"Stopped. {error}\nFinished replies are saved. Run the same command again to continue."
+        ) from error
+    # Read again: a person may have edited the findings during a long run.
+    findings = load(findings_file, _FINDINGS) or []
+    results = run.judged(findings)
+    files = results_files(args.data, run, results, scores, attacks)
+    try:
+        for name, text in files.items():
+            _write_text(args.out / name, text)
+    except OSError as error:
+        raise CommandError(f"Could not write results to {args.out}: {error}") from error
+    committed.move_unused(args.cache)
+    # As in `run`: a reason can quote the model.
+    sys.stdout.reconfigure(errors="replace")
+    print(files["agent.md"])
+    print(files["attacks.md"])
+    _save_findings(findings_file, findings, results)
+
+
+def _check(args: argparse.Namespace) -> None:
+    # Nothing here can send a request, so no key is needed.
+    replies = SavedReplies(NoRequests(_MODEL), args.replies)
+    run = run_prompt(args.data, replies)
+    report = check(args.data, args.results, args.main, run, _MODEL)
+    sys.stdout.reconfigure(errors="replace")
+    print(report.summary)
+    if args.summary:
+        try:
+            with args.summary.open("a", encoding="utf-8", newline="\n") as file:
+                file.write(report.summary)
+        except OSError as error:
+            raise CommandError(f"Could not write {args.summary}: {error}") from error
+    if report.problems:
+        raise CommandError("\n".join(report.problems))
+
+
+def _overlap(one: Path, other: Path) -> bool:
+    one, other = one.resolve(), other.resolve()
+    return any(_same_folder(path, other) for path in (one, *one.parents)) or any(
+        _same_folder(path, one) for path in other.parents
+    )
+
+
+def _same_folder(one: Path, other: Path) -> bool:
+    return one.resolve() == other.resolve() or (
+        one.exists() and other.exists() and one.samefile(other)
+    )
 
 
 def _saved_attacks(args: argparse.Namespace) -> dict[AttackMethod, list[AttackResult]]:
     path = args.out / "attacks.json"
-    saved = _load(path, TypeAdapter(SavedAttacks))
+    saved = load(path, TypeAdapter(SavedAttacks))
     if saved is None:
         return {}
     if (saved.seed, saved.model) != (args.seed, args.model):
@@ -566,16 +686,6 @@ def _saved_attacks(args: argparse.Namespace) -> dict[AttackMethod, list[AttackRe
             "Use another folder with --out."
         )
     return dict(saved.methods)
-
-
-def _load[T](path: Path, kind: TypeAdapter[T]) -> T | None:
-    """Read a results file that a person may have edited, or return None if there is none."""
-    try:
-        return kind.validate_json(path.read_bytes())
-    except FileNotFoundError:
-        return None
-    except (OSError, ValidationError) as error:
-        raise CommandError(f"{path} cannot be used: {error}") from error
 
 
 def _attack_searches(args: argparse.Namespace, attacks: list[Attack]) -> dict[str, Search]:
