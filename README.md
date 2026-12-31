@@ -612,6 +612,10 @@ invoice-agent run case-001 --method agent    # sends one trace and its scores
 invoice-agent score --trace                  # sends both methods on the 80 development cases
 ```
 
+![A trace of case-003 in Langfuse: the steps of the agent on the left, one model call on the right, and the three scores at the top](images/langfuse-trace.png)
+
+This run used saved model replies, so its model calls took 0.00 seconds.
+
 - While the three variables are set, every `run` and `process` sends its traces. `process` sends no scores.
   `score` sends nothing without `--trace`.
 - Held-back cases are never sent: `score` refuses `--trace` together with `--held-back`.
@@ -622,8 +626,8 @@ invoice-agent score --trace                  # sends both methods on the 80 deve
   Langfuse has no effect.
 - Phoenix and Langfuse can be used together. If Langfuse cannot be reached, the command still gives its
   result, with a warning.
-- The free plan shows the last 30 days. Each `score --trace` makes new traces and uses up part of the monthly
-  allowance again.
+- The free plan shows the last 30 days and allows 50,000 units a month. Each `score --trace` makes new traces
+  and uses about 1,430 units again.
 - A cost shown by Langfuse is a list price, not money spent.
 - The public demo sends no traces. Only commands that you run yourself do.
 
