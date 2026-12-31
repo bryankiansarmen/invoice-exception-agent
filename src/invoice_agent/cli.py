@@ -12,6 +12,7 @@ from typing import get_args
 
 from pydantic import TypeAdapter
 
+from invoice_agent import langfuse_client
 from invoice_agent.attack_results import (
     AttackMethod,
     AttackResult,
@@ -38,6 +39,7 @@ from invoice_agent.checking import (
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
+from invoice_agent.langfuse_client import LangfuseError, account_from_environment, trace_exporter
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.money import amount_from_person, format_php
@@ -58,9 +60,10 @@ from invoice_agent.storage import (
     write_dataset,
 )
 from invoice_agent.tools import search_clauses
-from invoice_agent.tracing import start_tracing
+from invoice_agent.tracing import phoenix_exporter, start_tracing
 from invoice_agent.views import log_line, outcome
 
+_ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _MODEL = "gemini-3.5-flash-lite"
 _FINDINGS = TypeAdapter(list[ReasonFinding])
 
@@ -328,8 +331,16 @@ def _check_development(data: Path, case_id: str) -> None:
 
 @contextmanager
 def _tracing() -> Iterator[None]:
-    endpoint = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
-    stop_tracing = start_tracing(endpoint) if endpoint else lambda: None
+    exporters = {}
+    if endpoint := os.environ.get(_ENDPOINT, "").strip():
+        exporters[_ENDPOINT] = phoenix_exporter(endpoint)
+    try:
+        account = account_from_environment()
+    except LangfuseError as error:
+        raise CommandError(str(error)) from error
+    if account:
+        exporters[langfuse_client.NAME] = trace_exporter(account)
+    stop_tracing = start_tracing(exporters) if exporters else lambda: set()
     try:
         yield
     finally:

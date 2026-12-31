@@ -7,29 +7,18 @@ from fakes import FakeModel, call, calls, printed, says, word_search
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
-from opentelemetry.util._once import Once
 from test_agent import _right
 
 from invoice_agent import cli
-from invoice_agent.cli import main
 from invoice_agent.generator import generate
 from invoice_agent.llm import ModelError, SavedReplies
 from invoice_agent.pdf import render_invoice
 from invoice_agent.run import run_case
-from invoice_agent.storage import load_answers, load_cases
-from invoice_agent.tracing import start_tracing, trace_to
+from invoice_agent.tracing import phoenix_exporter, start_tracing
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
 SUBMIT = call("submit_finding", clause_id=None, reason="None fits.")
 KIND = "openinference.span.kind"
-
-
-@pytest.fixture(autouse=True)
-def fresh_tracing(monkeypatch):
-    """A process can only start tracing once, and these tests share one."""
-    monkeypatch.setattr(trace, "_TRACER_PROVIDER", None)
-    monkeypatch.setattr(trace, "_TRACER_PROVIDER_SET_ONCE", Once())
-    monkeypatch.delenv("OTEL_EXPORTER_OTLP_ENDPOINT", raising=False)
 
 
 def _find(variant):
@@ -45,7 +34,7 @@ def _run(case, *replies, model=None):
 def _traced(run):
     """What `run` returns or raises, and the spans it leaves."""
     exporter = InMemorySpanExporter()
-    stop = trace_to(exporter)
+    stop = start_tracing({"test": exporter})
     try:
         outcome = run()
     except Exception as error:
@@ -149,24 +138,9 @@ def test_tracing_does_not_change_the_result():
     assert spans and _run(case, *_investigation(case)) == traced
 
 
-@pytest.fixture
-def run_command(dataset, tmp_path, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "secret-test-key")
-    split = {a.case_id for a in load_answers(dataset) if (a.split, a.variant) == ("dev", "plain")}
-    case = next(c for c in load_cases(dataset) if c.case_id in split)
-
-    def run(*replies):
-        fake = FakeModel(replies or [says(printed(case.invoice))])
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: fake)
-        folders = ("--data", str(dataset), "--replies", str(tmp_path / "replies"))
-        return main(["run", case.case_id, "--search", "words", *folders])
-
-    return run
-
-
 @pytest.mark.parametrize("endpoint", [None, "", " "])
 def test_tracing_is_off_without_an_endpoint(run_command, endpoint, monkeypatch):
-    monkeypatch.setattr(cli, "start_tracing", lambda endpoint: pytest.fail("tracing started"))
+    monkeypatch.setattr(cli, "start_tracing", lambda exporters: pytest.fail("tracing started"))
     if endpoint is not None:
         monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", endpoint)
     assert run_command() == 0
@@ -177,7 +151,7 @@ def test_the_command_sends_the_trace_without_the_key(run_command, replies, monke
     exporter = InMemorySpanExporter()
     endpoints = []
     monkeypatch.setattr(
-        cli, "start_tracing", lambda endpoint: endpoints.append(endpoint) or trace_to(exporter)
+        cli, "phoenix_exporter", lambda endpoint: endpoints.append(endpoint) or exporter
     )
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:6006")
     assert run_command(*replies) == (2 if replies else 0)
@@ -208,11 +182,11 @@ def test_a_run_finishes_when_nothing_receives_the_trace(
 
 
 def test_only_the_first_failure_is_waited_for(capsys):
-    stop = start_tracing("http://127.0.0.1:1")
+    stop = start_tracing({"test": phoenix_exporter("http://127.0.0.1:1")})
     started = time.monotonic()
     # More than one batch.
     for _ in range(1200):
         trace.get_tracer("invoice_agent").start_span("x").end()
-    stop()
+    assert stop() == {"test"}
     assert time.monotonic() - started < 6
     assert len(capsys.readouterr().err.splitlines()) == 1

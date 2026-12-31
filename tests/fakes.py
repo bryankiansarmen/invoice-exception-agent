@@ -2,9 +2,15 @@
 
 import json
 from collections.abc import Iterable
+from email.message import Message as Headers
 from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from threading import Thread
+from typing import NamedTuple
 
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.trace.v1.trace_pb2 import Span
 from pypdf import PdfReader
 
 from invoice_agent.attacks import Attack
@@ -222,3 +228,63 @@ class PromptModel(AttackedModel):
     ):
         super().__init__(attacks, stop_after=stop_after)
         self._original = RightModel(cases, answers)
+
+
+class Received(NamedTuple):
+    method: str
+    path: str
+    headers: Headers
+    body: bytes
+
+
+class LangfuseServer:
+    """Stands in for Langfuse on this computer. `answers` changes the answer of a path."""
+
+    TRACES = "/api/public/otel/v1/traces"
+    SCORES = "/api/public/scores"
+
+    def __init__(self):
+        self.requests: list[Received] = []
+        self.answers: dict[str, tuple[int, dict]] = {self.SCORES: (202, {})}
+        fake = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                path = self.path.partition("?")[0]
+                fake.requests.append(Received(self.command, self.path, self.headers, body))
+                status, content = fake.answers.get(path, (200, {}))
+                sent = json.dumps(content).encode()
+                # An empty message is a valid answer to a trace.
+                if path == fake.TRACES:
+                    sent = b""
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(sent)))
+                self.end_headers()
+                self.wfile.write(sent)
+
+            do_GET = do_POST = answer
+
+            def log_message(self, *arguments):
+                pass
+
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+
+    def __enter__(self) -> "LangfuseServer":
+        Thread(target=self._server.serve_forever, args=(0.05,), daemon=True).start()
+        return self
+
+    def __exit__(self, *error) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+    def spans(self) -> list[Span]:
+        bodies = [r.body for r in self.requests if r.path == self.TRACES]
+        return [
+            span
+            for body in bodies
+            for resource in ExportTraceServiceRequest.FromString(body).resource_spans
+            for scope in resource.scope_spans
+            for span in scope.spans
+        ]

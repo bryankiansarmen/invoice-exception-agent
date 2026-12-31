@@ -1,11 +1,11 @@
-"""Send a record of each run to an OpenTelemetry server, such as Phoenix.
+"""Send a record of each run to OpenTelemetry servers, such as Phoenix.
 
 Other files only call `trace.get_tracer`, which does nothing until tracing starts here.
 """
 
 import logging
 import sys
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 
 from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -15,40 +15,55 @@ from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, Spa
 
 _PROJECT = "invoice-agent"
 _TIMEOUT = 3  # Seconds. A run must not wait long for a server that is off.
+_BATCH = 128  # Langfuse takes 5 MB at a time, and a span can hold a whole contract.
+_QUEUE = 8192
 
 
-def start_tracing(endpoint: str) -> Callable[[], None]:
-    """Start sending spans. The function that is returned sends what is left, and stops."""
+def phoenix_exporter(endpoint: str) -> OTLPSpanExporter:
+    return OTLPSpanExporter(f"{endpoint.rstrip('/')}/v1/traces", timeout=_TIMEOUT)
+
+
+def start_tracing(exporters: Mapping[str, SpanExporter]) -> Callable[[], set[str]]:
+    """Start sending spans to each exporter. Its name is for the line that says it failed.
+
+    The function that is returned sends what is left, stops, and returns the names that failed.
+    """
     # The exporter repeats every failure in the log. One line is printed below instead.
     logging.getLogger("opentelemetry.exporter").setLevel(logging.CRITICAL)
-    return trace_to(OTLPSpanExporter(f"{endpoint.rstrip('/')}/v1/traces", timeout=_TIMEOUT))
-
-
-def trace_to(exporter: SpanExporter) -> Callable[[], None]:
     provider = TracerProvider(resource=Resource.create({"openinference.project.name": _PROJECT}))
-    provider.add_span_processor(BatchSpanProcessor(_OwnSpans(exporter)))
+    # Apart from each other, so that one that is off does not hold up the other.
+    senders = [_OwnSpans(exporter, name) for name, exporter in exporters.items()]
+    for sender in senders:
+        provider.add_span_processor(
+            BatchSpanProcessor(sender, max_queue_size=_QUEUE, max_export_batch_size=_BATCH)
+        )
     trace.set_tracer_provider(provider)
-    return provider.shutdown
+
+    def stop() -> set[str]:
+        provider.shutdown()
+        return {sender.name for sender in senders if sender.failed}
+
+    return stop
 
 
 class _OwnSpans(SpanExporter):
     """Sends the spans of this program, and gives up after the first failure."""
 
-    def __init__(self, exporter: SpanExporter):
+    def __init__(self, exporter: SpanExporter, name: str):
+        self.name = name
+        self.failed = False
         self._exporter = exporter
-        self._failed = False
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         # The MCP library also makes spans, which repeat each tool call twice.
         own = [s for s in spans if s.instrumentation_scope.name.startswith("invoice_agent")]
-        if self._failed or not own:
+        if self.failed or not own:
             return SpanExportResult.SUCCESS
         result = self._exporter.export(own)
         if result is not SpanExportResult.SUCCESS:
-            self._failed = True
+            self.failed = True
             print(
-                "Could not send the trace to OTEL_EXPORTER_OTLP_ENDPOINT. "
-                "This does not change the result.",
+                f"Could not send the trace to {self.name}. This does not change the result.",
                 file=sys.stderr,
             )
         return result
