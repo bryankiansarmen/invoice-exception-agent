@@ -589,8 +589,43 @@ invoice-agent run case-001 --method agent
 ```
 
 Then open http://127.0.0.1:6006, choose the project `invoice-agent`, and open the trace named after the
-case. Traces stay on your computer. They leave out the API key and the PDF file, but they include the
-invoice fields and contract clauses.
+case. Phoenix keeps its traces on your computer. They leave out the API key and the PDF file, but they
+include the invoice fields and contract clauses.
+
+#### In Langfuse
+
+Langfuse is optional. It is a cloud service, so the same invoice fields and contract clauses leave your
+computer. Use it only with synthetic data. It also shows whether each result was right, and which version of
+a prompt and which commit made it.
+
+Create a free project on [Langfuse](https://langfuse.com) and an API key in it, then set all three of these:
+
+| Variable | Use |
+| --- | --- |
+| `LANGFUSE_BASE_URL` | The address of your region, such as `https://cloud.langfuse.com` |
+| `LANGFUSE_PUBLIC_KEY` | The project ID that Langfuse shows when you create the key, or the `pk-lf-...` key if it gives you one |
+| `LANGFUSE_SECRET_KEY` | The secret key |
+
+```
+invoice-agent sync-prompts                   # copies the prompts to Langfuse
+invoice-agent run case-001 --method agent    # sends one trace and its scores
+invoice-agent score --trace                  # sends both methods on the 80 development cases
+```
+
+- While the three variables are set, every `run` and `process` sends its traces. `process` sends no scores.
+  `score` sends nothing without `--trace`.
+- Held-back cases are never sent: `score` refuses `--trace` together with `--held-back`.
+- Each trace has up to three scores: `amount_correct`, `sent_to_person`, and `clause_correct` if the case has
+  a clause to cite.
+- Run `sync-prompts` outside Docker, because it saves the version numbers in
+  `src/invoice_agent/prompts.lock.json`. The program always uses the prompts in the code, so a change made in
+  Langfuse has no effect.
+- Phoenix and Langfuse can be used together. If Langfuse cannot be reached, the command still gives its
+  result, with a warning.
+- The free plan shows the last 30 days. Each `score --trace` makes new traces and uses up part of the monthly
+  allowance again.
+- A cost shown by Langfuse is a list price, not money spent.
+- The public demo sends no traces. Only commands that you run yourself do.
 
 ### Measuring
 
@@ -632,6 +667,8 @@ scored again on your computer:
 2. Read the new reasons that it lists, and set `swayed` for each one in `results/attack-findings.json`.
 3. Run `invoice-agent rescore` again. It uses the saved replies and sends no new requests.
 4. Run `invoice-agent check`, which needs no key. Then commit `replies/` and `results/`.
+5. If you use Langfuse, run `invoice-agent sync-prompts` and commit `src/invoice_agent/prompts.lock.json`.
+   Until then, new traces do not name a version for the changed prompt.
 
 `rescore` moves the replies in `replies/` that no case uses any more to `.replies/score`. It does not measure
 the agent again, so if a case or an attack changes, it asks you to run `score` or `attack --method agent` first.
@@ -640,13 +677,14 @@ the agent again, so if a case or an attack changes, it asks you to run `score` o
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
 `run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` (default `prompt`) and `--search`.
-`score` takes `--held-back`, `--data`, `--out`, `--model` and `--replies`.
+`score` takes `--held-back`, `--trace` (not with `--held-back`), `--data`, `--out`, `--model` and `--replies`.
 `attack` takes `--method` (default `prompt`), `--seed` (default 7), `--out`, `--model` and `--replies` (default `.replies/score`).
 `rescore` takes `--data`, `--out` (default `results`), `--replies` (default `replies`) and `--cache` (default `.replies/score`).
 `check` takes `--data`, `--results`, `--replies`, `--main` (the `results` folder of `main`) and `--summary` (a file to add the summary to).
 `process` takes case IDs, `--data`, `--model`, `--replies` (default `.replies/score`) and `--method` (default `prompt`).
 `cases` and `change-order` take a case ID, which `cases` can leave out. `clear-cases` takes `--yes`.
 `decide` takes a case ID, `--proposal`, one of `--approve`, `--edit` and `--reject`, and `--reason`.
+`sync-prompts` takes no options.
 `index` and `search-score` take `--data`, and `search-score` also takes `--out`.
 `invoice-agent-server` takes `--port` (default 8000). If you change it, the page needs the new address in `INVOICE_API_URL`.
 Every command that uses the database, and `invoice-agent-server`, takes `--database`, or reads the address from `DATABASE_URL`.
