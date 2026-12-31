@@ -6,6 +6,7 @@ import os
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import get_args
@@ -39,13 +40,20 @@ from invoice_agent.checking import (
 from invoice_agent.comparison import compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
 from invoice_agent.gemini import GeminiModel
-from invoice_agent.langfuse_client import LangfuseError, account_from_environment, trace_exporter
+from invoice_agent.langfuse_client import (
+    LangfuseError,
+    Score,
+    account_from_environment,
+    send_scores,
+    trace_exporter,
+)
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
+from invoice_agent.models import Answer
 from invoice_agent.money import amount_from_person, format_php
 from invoice_agent.result import Result
 from invoice_agent.run import run_case, to_text
-from invoice_agent.scoring import score, to_markdown
+from invoice_agent.scoring import score, to_checks, to_markdown
 from invoice_agent.search import ClauseIndex, Search, SearchError
 from invoice_agent.search_scoring import is_long, score_search
 from invoice_agent.search_scoring import to_markdown as search_to_markdown
@@ -315,11 +323,31 @@ def _run(args: argparse.Namespace) -> None:
     else:
         search = _clause_index(args).for_case(args.case_id, records.contract)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
-    with _tracing():
-        result = run_case(args.case_id, records, pdf, model, search)
+    started = []
+    with _tracing() as scores:
+        result = run_case(
+            args.case_id,
+            records,
+            pdf,
+            model,
+            search,
+            lambda trace_id: started.append((trace_id, datetime.now(UTC))),
+        )
         # A result can quote the model, and a Windows console cannot show every character.
         sys.stdout.reconfigure(errors="replace")
         print(to_text(result), flush=True)
+        if scores is not None:
+            answer = next(a for a in load_answers(args.data) if a.case_id == args.case_id)
+            payable = None if result.status == "needs_person" else result.settlement.payable
+            scores += _to_scores(started[-1], answer, payable, result.clause_id)
+
+
+def _to_scores(
+    started: tuple[str, datetime], answer: Answer, payable: int | None, clause_id: str | None
+) -> list[Score]:
+    trace_id, time = started
+    checks = to_checks(answer, payable, clause_id)
+    return [Score(trace_id, name, value, time) for name, value in checks.items()]
 
 
 def _check_development(data: Path, case_id: str) -> None:
@@ -330,7 +358,11 @@ def _check_development(data: Path, case_id: str) -> None:
 
 
 @contextmanager
-def _tracing() -> Iterator[None]:
+def _tracing() -> Iterator[list[Score] | None]:
+    """Send the traces of what runs inside, and the scores that are added to the list.
+
+    There is no list without Langfuse, because Phoenix gets no scores.
+    """
     exporters = {}
     if endpoint := os.environ.get(_ENDPOINT, "").strip():
         exporters[_ENDPOINT] = phoenix_exporter(endpoint)
@@ -341,10 +373,17 @@ def _tracing() -> Iterator[None]:
     if account:
         exporters[langfuse_client.NAME] = trace_exporter(account)
     stop_tracing = start_tracing(exporters) if exporters else lambda: set()
+    scores = [] if account else None
     try:
-        yield
+        yield scores
     finally:
-        stop_tracing()  # Last, because it can take a few seconds if nothing receives the trace.
+        # Last, because it can take a few seconds if nothing receives the trace.
+        failed = stop_tracing()
+        if scores and langfuse_client.NAME not in failed:
+            try:
+                send_scores(account, scores)
+            except LangfuseError as error:
+                print(error, file=sys.stderr)
 
 
 def _process(args: argparse.Namespace) -> None:

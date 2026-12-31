@@ -3,10 +3,13 @@
 import os
 import subprocess
 from base64 import b64encode
+from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from functools import cache
 from pathlib import Path
 
+import httpx
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
 from invoice_agent.prompts import find_version, text_hash
@@ -85,3 +88,47 @@ def commit() -> str | None:
     except (OSError, subprocess.TimeoutExpired):
         return None
     return done.stdout.strip() or None if done.returncode == 0 else None
+
+
+@dataclass(frozen=True)
+class Score:
+    """One check of one case. `time` is when its trace started."""
+
+    trace_id: str
+    name: str
+    value: bool
+    time: datetime
+
+
+def send_scores(account: Account, scores: Sequence[Score]) -> None:
+    """Send all scores in one request. It is never repeated, not even for the ones refused."""
+    body = [
+        {
+            # The same ID and time replace a score, so one trace never has the same check twice.
+            "id": f"{score.trace_id}-{score.name}",
+            "traceId": score.trace_id,
+            "name": score.name,
+            "value": int(score.value),
+            "dataType": "BOOLEAN",
+            "timestamp": score.time.isoformat(),
+        }
+        for score in scores
+    ]
+    try:
+        answer = httpx.post(
+            f"{account.base_url}/api/public/scores",
+            json=body,
+            auth=(account.public_key, account.secret_key),
+            timeout=_TIMEOUT,
+        )
+        if answer.status_code == 202:
+            return
+        rejected = answer.json()["rejected"] if answer.status_code == 207 else None
+    # A ValueError is an answer that is not JSON. The error is not shown: it may quote the request.
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+        rejected = None
+    if rejected is None:
+        raise LangfuseError(
+            "Could not send the scores to Langfuse. This does not change the result."
+        )
+    raise LangfuseError(f"Langfuse did not accept {rejected} of {len(body)} scores.")
