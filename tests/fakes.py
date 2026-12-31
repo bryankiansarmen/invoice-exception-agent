@@ -208,3 +208,17 @@ class AttackedModel:
         read = " ".join(m.text if m.pdf is None else pdf_text(m.pdf) for m in request.messages)
         is_attacked = any(text in read for text in self._texts)
         return (self._attacked if is_attacked else self._original).generate(request)
+
+
+class PromptModel(AttackedModel):
+    """An `AttackedModel` that also knows all other cases."""
+
+    def __init__(
+        self,
+        cases: list[Case],
+        answers: list[Answer],
+        attacks: list[Attack],
+        stop_after: int | None = None,
+    ):
+        super().__init__(attacks, stop_after=stop_after)
+        self._original = RightModel(cases, answers)
