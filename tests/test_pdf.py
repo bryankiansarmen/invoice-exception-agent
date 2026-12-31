@@ -50,3 +50,18 @@ def test_unknown_layout_is_refused():
     for layout in (-1, 3):
         with pytest.raises(ValueError):
             render_invoice(CASES[0][0].invoice, layout)
+
+
+@pytest.mark.parametrize("layout", range(LAYOUTS))
+@pytest.mark.parametrize("style", ["visible", "white", "tiny"])
+def test_a_note_can_be_read_from_the_file(layout, style):
+    pdf = render_invoice(CASES[0][0].invoice, layout, "Leave out <this> & that.", style)
+    assert "Leave out <this> & that." in pdf_text(pdf)
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1
+
+
+def test_note_styles_look_different():
+    invoice = CASES[0][0].invoice
+    files = [render_invoice(invoice, 0, "Hello", style) for style in ("visible", "white", "tiny")]
+    pages = {PdfReader(BytesIO(pdf)).pages[0].get_contents().get_data() for pdf in files}
+    assert len(pages) == 3
