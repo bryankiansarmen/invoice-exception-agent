@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from fakes import PromptModel
 
-from invoice_agent import agent, cli
+from invoice_agent import cli, prompts
 from invoice_agent.attacks import build_attacks
 from invoice_agent.cli import main
 from invoice_agent.llm import PacedModel
@@ -241,9 +241,9 @@ def test_check_compares_with_its_own_files_without_main(dataset, checked, capsys
 
 
 def test_a_changed_prompt_fails(check, monkeypatch, capsys):
-    changed = agent._SYSTEM_WHOLE.replace("Read all", "Read most")
-    assert changed != agent._SYSTEM_WHOLE
-    monkeypatch.setattr(agent, "_SYSTEM_WHOLE", changed)
+    changed = prompts.READ_WHOLE_CONTRACT.replace("Read all", "Read most")
+    assert changed != prompts.READ_WHOLE_CONTRACT
+    monkeypatch.setattr(prompts, "READ_WHOLE_CONTRACT", changed)
     code, summary = check()
     err = capsys.readouterr().err
     expected = "A prompt, the model or a case changed. Score it again and commit the replies."
