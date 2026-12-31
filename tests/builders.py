@@ -17,7 +17,7 @@ from invoice_agent.models import (
     Receipt,
     ReceiptLine,
 )
-from invoice_agent.run import Result
+from invoice_agent.result import Result
 
 OFF = "postgresql://postgres:postgres@127.0.0.1:1/postgres"
 PDF = b"%PDF"

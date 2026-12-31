@@ -18,7 +18,8 @@ from invoice_agent.llm import Model, ModelError, Reply, Request
 from invoice_agent.models import Answer, Case
 from invoice_agent.money import format_php
 from invoice_agent.pdf import render_invoice
-from invoice_agent.run import Result, run_case
+from invoice_agent.result import Result
+from invoice_agent.run import run_case
 from invoice_agent.search import Search
 from invoice_agent.search_scoring import is_long
 from invoice_agent.storage import load_answers, load_case_files, load_cases, load_seed

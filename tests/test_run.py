@@ -6,7 +6,8 @@ from invoice_agent.llm import ModelError
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
-from invoice_agent.run import Result, run_case, to_text
+from invoice_agent.result import Result
+from invoice_agent.run import run_case, to_text
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
 NO_CLAUSE = call("submit_finding", clause_id=None, reason="None fits.")

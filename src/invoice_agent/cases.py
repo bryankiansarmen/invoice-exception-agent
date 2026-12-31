@@ -13,7 +13,7 @@ from invoice_agent.case_tables import CREATE, DROP
 from invoice_agent.database import explain
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php
-from invoice_agent.run import Result
+from invoice_agent.result import Result
 
 Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
 _Action = Literal["approved", "edited", "rejected"]

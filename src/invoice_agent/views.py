@@ -8,7 +8,7 @@ from invoice_agent.emails import Email, draft_email
 from invoice_agent.matching import Difference
 from invoice_agent.models import Contract, ExceptionType
 from invoice_agent.money import format_php
-from invoice_agent.run import Result, clause_title
+from invoice_agent.result import Result, clause_title
 
 Tab = Literal["waiting", "clean", "done"]
 Action = Literal["approve", "edit", "reject"]

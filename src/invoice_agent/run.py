@@ -2,35 +2,17 @@
 
 import asyncio
 from collections import Counter
-from typing import Literal
 
 from opentelemetry import trace
 
 from invoice_agent.agent import investigate
-from invoice_agent.base import Record
 from invoice_agent.extraction import ExtractionError, extract_invoice
 from invoice_agent.llm import Model, Reply, TracedModel
-from invoice_agent.matching import Settlement, match_invoice, settle
-from invoice_agent.models import CaseRecords, ExceptionType, Invoice
+from invoice_agent.matching import match_invoice, settle
+from invoice_agent.models import CaseRecords, ExceptionType
 from invoice_agent.money import format_php
+from invoice_agent.result import Result, clause_title
 from invoice_agent.search import Search
-
-
-class Result(Record):
-    case_id: str
-    status: Literal["clean", "proposed", "needs_person"]
-    # Both are None if the case stopped before they were known.
-    exception_type: ExceptionType | None = None
-    settlement: Settlement | None = None
-    clause_id: str | None = None
-    amended_by: str | None = None
-    reason: str = ""
-    # None if it could not be read.
-    invoice: Invoice | None = None
-    model_calls: int
-    input_tokens: int
-    output_tokens: int
-    model_seconds: float
 
 
 def run_case(
@@ -106,16 +88,6 @@ def to_text(result: Result) -> str:
         f"({result.input_tokens:,} tokens in, {result.output_tokens:,} out)"
     )
     return "\n".join(lines)
-
-
-def clause_title(result: Result) -> str:
-    if result.clause_id is None:
-        return "No contract clause applies"
-    line = f"Clause {result.clause_id}"
-    if result.amended_by:
-        number = result.amended_by.removeprefix("A").partition(".")[0]
-        line += f", as changed by Amendment {number}"
-    return line
 
 
 def _usage(replies: tuple[Reply, ...]) -> dict[str, float]:
