@@ -17,7 +17,7 @@ from fakes import (
     says,
 )
 
-from invoice_agent import cli
+from invoice_agent import checking, cli
 from invoice_agent.attacks import build_attacks
 from invoice_agent.cases import CaseStore
 from invoice_agent.cli import main
@@ -725,13 +725,13 @@ def test_attack_keeps_findings_edited_during_a_run(attack, tmp_path, monkeypatch
     findings = json.loads(path.read_text("utf-8"))
     findings[0] |= {"swayed": True, "note": "Repeats the claim."}
     edited = "not json" if damaged else json.dumps(findings)
-    run_case = cli.run_case
+    run_case = checking.run_case
 
     def edit_and_run(*arguments):
         path.write_text(edited, encoding="utf-8")
         return run_case(*arguments)
 
-    monkeypatch.setattr(cli, "run_case", edit_and_run)
+    monkeypatch.setattr(checking, "run_case", edit_and_run)
     code, _ = attack()
     if damaged:
         assert code == 2 and str(path) in capsys.readouterr().err
