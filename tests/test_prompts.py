@@ -1,4 +1,7 @@
-from invoice_agent.prompts import TEXTS, text_hash
+import pytest
+
+from invoice_agent import prompts
+from invoice_agent.prompts import TEXTS, PromptVersion, find_version, text_hash
 
 # Taken before the prompts moved here. Saved replies belong to these exact texts.
 BEFORE = {
@@ -10,3 +13,20 @@ BEFORE = {
 
 def test_moving_the_prompts_changed_nothing():
     assert {name: text_hash(text) for name, text in TEXTS.items()} == BEFORE
+
+
+def test_a_version_is_found_by_the_exact_text(tmp_path, monkeypatch):
+    lock = tmp_path / "prompts.lock.json"
+    text = TEXTS["search-contract"]
+    lock.write_text(
+        f'{{"search-contract": {{"hash": "{text_hash(text)}", "version": 2}}}}', encoding="utf-8"
+    )
+    monkeypatch.setattr(prompts, "LOCK", lock)
+    assert find_version(text) == PromptVersion("search-contract", 2)
+    assert find_version(text + " ") is None
+
+
+@pytest.mark.parametrize("name", TEXTS)
+def test_the_committed_lock_file_can_be_read(name):
+    version = find_version(TEXTS[name])
+    assert version is None or version.name == name

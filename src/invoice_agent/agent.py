@@ -17,6 +17,7 @@ from pydantic import BeforeValidator, Field, ValidationError
 
 from invoice_agent import prompts
 from invoice_agent.base import Clause, Record
+from invoice_agent.langfuse_client import OBSERVATION_TYPE
 from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCall, ToolSpec
 from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
@@ -174,6 +175,7 @@ async def investigate(
         async def run_tool(tool_call: ToolCall) -> str:
             # Opened here and not in the server, which runs in a task of its own.
             with trace.get_tracer(__name__).start_as_current_span(tool_call.name) as span:
+                span.set_attribute(OBSERVATION_TYPE, "tool")
                 text = await call_tool(tool_call)
                 span.set_attributes(
                     {

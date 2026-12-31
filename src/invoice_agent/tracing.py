@@ -8,10 +8,13 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 
 from opentelemetry import trace
+from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
-from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
+from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor, SpanExporter, SpanExportResult
+
+from invoice_agent.langfuse_client import is_shared
 
 _PROJECT = "invoice-agent"
 _TIMEOUT = 3  # Seconds. A run must not wait long for a server that is off.
@@ -31,6 +34,7 @@ def start_tracing(exporters: Mapping[str, SpanExporter]) -> Callable[[], set[str
     # The exporter repeats every failure in the log. One line is printed below instead.
     logging.getLogger("opentelemetry.exporter").setLevel(logging.CRITICAL)
     provider = TracerProvider(resource=Resource.create({"openinference.project.name": _PROJECT}))
+    provider.add_span_processor(_SharedAttributes())
     # Apart from each other, so that one that is off does not hold up the other.
     senders = [_OwnSpans(exporter, name) for name, exporter in exporters.items()]
     for sender in senders:
@@ -44,6 +48,19 @@ def start_tracing(exporters: Mapping[str, SpanExporter]) -> Callable[[], set[str
         return {sender.name for sender in senders if sender.failed}
 
     return stop
+
+
+class _SharedAttributes(SpanProcessor):
+    """Copies what describes the whole trace from each span to the ones inside it.
+
+    Also to spans of the MCP library, because one can sit between two spans of this program.
+    """
+
+    def on_start(self, span: Span, parent_context: Context | None = None) -> None:
+        parent = trace.get_current_span(parent_context)
+        if isinstance(parent, ReadableSpan):
+            shared = {k: v for k, v in (parent.attributes or {}).items() if is_shared(k)}
+            span.set_attributes(shared)
 
 
 class _OwnSpans(SpanExporter):

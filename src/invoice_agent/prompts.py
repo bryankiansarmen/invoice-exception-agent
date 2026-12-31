@@ -4,6 +4,9 @@ A saved reply belongs to the exact text, so one changed character means scoring 
 """
 
 import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
 
 MAX_MODEL_CALLS = 8
 
@@ -55,6 +58,25 @@ TEXTS = {
     "read-whole-contract": READ_WHOLE_CONTRACT,
     "search-contract": SEARCH_CONTRACT,
 }
+
+
+# The version that each text has in Langfuse, written by `invoice-agent sync-prompts`.
+LOCK = Path(__file__).with_name("prompts.lock.json")
+
+
+@dataclass(frozen=True)
+class PromptVersion:
+    name: str
+    version: int
+
+
+def find_version(text: str) -> PromptVersion | None:
+    """The version in Langfuse with exactly this text, or None if it was never copied there."""
+    wanted = text_hash(text)
+    for name, known in json.loads(LOCK.read_text(encoding="utf-8")).items():
+        if known["hash"] == wanted:
+            return PromptVersion(name, known["version"])
+    return None
 
 
 def text_hash(text: str) -> str:

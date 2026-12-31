@@ -1,12 +1,19 @@
 """Everything that is particular to Langfuse, a service that keeps traces, prompts and scores."""
 
 import os
+import subprocess
 from base64 import b64encode
 from dataclasses import dataclass, field
+from functools import cache
+from pathlib import Path
 
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 
+from invoice_agent.prompts import find_version, text_hash
+
 NAME = "Langfuse"
+OBSERVATION_TYPE = "langfuse.observation.type"
+_FOLDER = Path(__file__).parent
 _TIMEOUT = 10  # Seconds. It is on the internet, so it needs longer than Phoenix.
 
 
@@ -41,3 +48,40 @@ def trace_exporter(account: Account) -> OTLPSpanExporter:
         headers={"Authorization": f"Basic {signed}", "x-langfuse-ingestion-version": "4"},
         timeout=_TIMEOUT,
     )
+
+
+def case_attributes(case_id: str, method: str) -> dict[str, str]:
+    """What the trace of one case is called, and what it can be filtered by."""
+    attributes = {
+        "langfuse.trace.name": case_id,
+        "langfuse.session.id": case_id,
+        "langfuse.trace.metadata.method": method,
+    }
+    if version := commit():
+        attributes["langfuse.trace.metadata.commit"] = version
+    return attributes
+
+
+def is_shared(attribute: str) -> bool:
+    """Whether Langfuse wants this attribute on every span of a trace, not only on the first."""
+    return attribute.startswith("langfuse.trace.") or attribute == "langfuse.session.id"
+
+
+def prompt_attributes(system: str) -> dict[str, str | int]:
+    """Which prompt a model call used. A text that was never copied to Langfuse has only a hash."""
+    attributes: dict[str, str | int] = {"prompt_hash": text_hash(system)}
+    if found := find_version(system):
+        attributes["langfuse.observation.prompt.name"] = found.name
+        attributes["langfuse.observation.prompt.version"] = found.version
+    return attributes
+
+
+@cache
+def commit() -> str | None:
+    """The commit of this code, or None if it does not run from a repository."""
+    command = ["git", "describe", "--always", "--dirty", "--exclude=*"]
+    try:
+        done = subprocess.run(command, cwd=_FOLDER, capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return done.stdout.strip() or None if done.returncode == 0 else None

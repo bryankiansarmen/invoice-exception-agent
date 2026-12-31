@@ -2,11 +2,13 @@
 
 import asyncio
 from collections import Counter
+from collections.abc import Callable
 
 from opentelemetry import trace
 
 from invoice_agent.agent import investigate
 from invoice_agent.extraction import ExtractionError, extract_invoice
+from invoice_agent.langfuse_client import OBSERVATION_TYPE, case_attributes
 from invoice_agent.llm import Model, Reply, TracedModel
 from invoice_agent.matching import match_invoice, settle
 from invoice_agent.models import CaseRecords, ExceptionType
@@ -16,10 +18,21 @@ from invoice_agent.search import Search
 
 
 def run_case(
-    case_id: str, records: CaseRecords, pdf: bytes, model: Model, search: Search | None
+    case_id: str,
+    records: CaseRecords,
+    pdf: bytes,
+    model: Model,
+    search: Search | None,
+    on_trace: Callable[[str], None] | None = None,
 ) -> Result:
+    """Without a search, the model reads the whole contract. `on_trace` gets the trace ID."""
     with trace.get_tracer(__name__).start_as_current_span(case_id) as span:
         span.set_attribute("openinference.span.kind", "AGENT")
+        if span.is_recording():
+            span.set_attribute(OBSERVATION_TYPE, "span")
+            span.set_attributes(case_attributes(case_id, "agent" if search else "prompt"))
+            if on_trace:
+                on_trace(trace.format_trace_id(span.get_span_context().trace_id))
         result = _run_case(case_id, records, pdf, TracedModel(model), search)
         span.set_attribute("output.value", to_text(result))
         for name in ("status", "exception_type", "clause_id", "amended_by"):

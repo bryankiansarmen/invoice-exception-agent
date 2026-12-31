@@ -76,7 +76,13 @@ def from_rules(prediction: Prediction) -> Outcome:
 
 
 def measure(
-    case_id: str, method: Method, records: CaseRecords, pdf: bytes, model: Model, search: Search
+    case_id: str,
+    method: Method,
+    records: CaseRecords,
+    pdf: bytes,
+    model: Model,
+    search: Search,
+    on_trace: Callable[[str], None] | None = None,
 ) -> Outcome:
     """Run one case with one of the two methods that use a model."""
     searched = []
@@ -90,7 +96,8 @@ def measure(
         searched.extend(clause.clause_id for clause in found)
         return found
 
-    result = run_case(case_id, records, pdf, model, watched if method == "agent" else None)
+    used = watched if method == "agent" else None
+    result = run_case(case_id, records, pdf, model, used, on_trace)
     decided = result.status != "needs_person"
     return Outcome(
         case_id=case_id,
