@@ -1,6 +1,7 @@
 from io import BytesIO
 
 import pytest
+from fakes import pdf_text
 from pypdf import PdfReader
 
 from invoice_agent.generator import generate
@@ -8,11 +9,6 @@ from invoice_agent.money import format_php
 from invoice_agent.pdf import LAYOUTS, render_invoice
 
 CASES = generate(7)
-
-
-def pdf_text(pdf: bytes) -> str:
-    pages = PdfReader(BytesIO(pdf)).pages
-    return " ".join(" ".join(page.extract_text() for page in pages).split())
 
 
 @pytest.mark.parametrize("layout", range(LAYOUTS))
