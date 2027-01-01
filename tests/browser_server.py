@@ -13,6 +13,7 @@ from invoice_agent.cases import CaseStore
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
+from invoice_agent.result import ToolStep
 from invoice_agent.server import create_app
 
 DATABASE = "invoice_agent_browser_test"
@@ -29,6 +30,22 @@ CHARGE_AND_PRICE = Settlement(
         Difference(label="charge Freight", billed="PHP 60.00", allowed="PHP 44.00"),
     ),
 )
+# The contract is the supplier's, so its text can look like a part of the page.
+STEPS = (
+    ToolStep(
+        name="search_contract",
+        arguments={"query": "fuel surcharge"},
+        output='{"clause_id":"6.3","text":"<b>Fuel</b> <a href=\\"https://example.com\\">link</a>"}\n'
+        '{"clause_id":"A2.1","text":"In 6.3, the cap is PHP 44.00."}',
+    ),
+    ToolStep(name="search_contract", arguments={"query": "diesel"}, output="[]"),
+    ToolStep(
+        name="get_clause",
+        arguments={"clause_id": "99"},
+        output="Error executing tool get_clause: No clause 99. "
+        "Use search_contract to find its number.",
+    ),
+)
 CASES = {
     "case-001": {
         "settlement": CHARGE_AND_PRICE,
@@ -36,6 +53,7 @@ CASES = {
         "clause_id": "6.3",
         "amended_by": "A2.1",
         "reason": "<b>Capped</b> by 6.3.",
+        "steps": STEPS,
     },
     "case-002": {},
     "case-003": {},

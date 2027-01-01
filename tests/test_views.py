@@ -1,11 +1,14 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
 from builders import PDF, make_records, make_result
 
+from invoice_agent.base import Clause
 from invoice_agent.cases import LogEntry, Proposal, SavedCase
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
+from invoice_agent.result import ToolStep
 from invoice_agent.views import Decision, case_row, case_view, log_line, outcome
 
 CLEAN = {"status": "clean", "exception_type": ExceptionType.CLEAN, "reason": ""}
@@ -199,3 +202,58 @@ def test_the_log_is_shown_as_text():
     entry = _entry("edited", proposal_id=1, amount=90_000, reason="Agreed.")
     assert log_line(entry).endswith("  edited  proposal 1  PHP 900.00  by Ana  Agreed.")
     assert case_view(_saved(log=[entry])).log == (log_line(entry),)
+
+
+def _shown_step(name="search_contract", arguments=None, output="[]"):
+    asked = {"query": "fuel surcharge"} if arguments is None else arguments
+    step = ToolStep(name=name, arguments=asked, output=output)
+    (shown,) = case_view(_saved(steps=(step,))).steps
+    return shown
+
+
+def test_a_search_is_shown_as_clauses():
+    shown = _shown_step(
+        output='{"clause_id":"6.3","text":"Fuel is owed."}\n{"clause_id":"A2.1","text":"In 6.3."}'
+    )
+    assert (shown.tool, shown.asked, shown.text) == ("search_contract", "fuel surcharge", "")
+    assert shown.clauses == (
+        Clause(clause_id="6.3", text="Fuel is owed."),
+        Clause(clause_id="A2.1", text="In 6.3."),
+    )
+
+
+@pytest.mark.parametrize(
+    "output, text",
+    [
+        ('{"number":"PO-1","lines":[]}', '{"number":"PO-1","lines":[]}'),
+        ("Error executing tool get_clause: No clause 99.",) * 2,
+        ('{"clause_id":"6.3","text":"Fuel."}\nNot a clause.',) * 2,
+        ("[]", "Nothing found."),
+    ],
+)
+def test_other_answers_are_shown_as_text(output, text):
+    shown = _shown_step(output=output)
+    assert (shown.text, shown.clauses) == (text, ())
+
+
+@pytest.mark.parametrize("text", ["<img src=x onerror=alert(1)>", "One.\u2028Two."])
+def test_the_text_of_a_clause_is_not_changed(text):
+    output = json.dumps({"clause_id": "6.3", "text": text}, ensure_ascii=False)
+    assert _shown_step(output=output).clauses == (Clause(clause_id="6.3", text=text),)
+
+
+@pytest.mark.parametrize(
+    "arguments, asked",
+    [
+        ({"query": 6.3}, "6.3"),
+        ({"query": ["a"]}, '["a"]'),
+        ({"query": "a", "limit": 2}, "a, 2"),
+        ({}, ""),
+    ],
+)
+def test_any_argument_can_be_shown(arguments, asked):
+    assert _shown_step(arguments=arguments).asked == asked
+
+
+def test_a_case_without_steps():
+    assert case_view(_saved()).steps == ()
