@@ -28,7 +28,7 @@ services:
       - phoenix:/data
 
   page:
-    build: ${INVOICE_REVIEW_WEB:-https://github.com/bryankiansarmen/invoice-review-web.git#f3b5d64fecec2fead02192d694c32e0fb1a1de5e}
+    build: ${INVOICE_REVIEW_WEB:-https://github.com/bryankiansarmen/invoice-review-web.git#9bb4eb39dac04acdddd0d2e44f38a8081138bc85}
     ports:
       # Nobody signs in, so only this computer can reach the page.
       - "127.0.0.1:${PAGE_PORT:-3000}:3000"
