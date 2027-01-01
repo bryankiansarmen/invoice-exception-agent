@@ -2,12 +2,18 @@ import asyncio
 import json
 import subprocess
 import sys
+from pathlib import Path
 
+import psycopg
 import pytest
 from builders import OFF
+from fakes import FakeEmbedder, FakeReranker
 from mcp import Client, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
 
+from invoice_agent.search import ClauseIndex
 from invoice_agent.storage import load_answers, load_case_files, load_split
 
 COMMAND = ("-c", "from invoice_agent.cli import main; raise SystemExit(main())", "mcp-server")
@@ -97,6 +103,55 @@ def test_hybrid_search_without_a_database(dataset, case_id, tmp_path):
     done = _start(tmp_path, case_id, "--data", str(dataset.resolve()), *hybrid)
     assert (done.returncode, done.stdout) == (2, "")
     assert "Could not use the database" in done.stderr and "Traceback" not in done.stderr
+
+
+def test_the_server_outlives_a_database_that_stops(dataset, case_id, database_url, tmp_path):
+    records, _ = load_case_files(dataset, case_id)
+    clause = records.contract.clauses[0]
+    ClauseIndex(database_url, FakeEmbedder(), FakeReranker()).build({case_id: records.contract})
+    # The real command and database. Only the two language models are replaced.
+    code = f"""
+import sys
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+from fakes import FakeEmbedder, FakeReranker
+from invoice_agent import cli
+
+cli.LocalEmbedder, cli.LocalReranker = FakeEmbedder, FakeReranker
+sys.exit(cli.main())
+"""
+    data = str(dataset.resolve())
+    server = StdioServerParameters(
+        command=sys.executable,
+        args=["-c", code, "mcp-server", case_id, "--data", data, "--search", "hybrid"],
+        # As in the README: the client gives the address, because the server does not inherit it.
+        env={"DATABASE_URL": database_url},
+        cwd=tmp_path,
+    )
+    name = conninfo_to_dict(database_url)["dbname"]
+
+    def allow_connections(allowed):
+        with psycopg.connect(database_url, dbname="postgres", autocommit=True) as connection:
+            change = "ALTER DATABASE {} ALLOW_CONNECTIONS {}"
+            connection.execute(sql.SQL(change).format(sql.Identifier(name), sql.Literal(allowed)))
+
+    async def ask():
+        async with Client(stdio_client(server)) as client:
+
+            async def search():
+                return await client.call_tool("search_contract", {"query": clause.clause_id})
+
+            before = await search()
+            allow_connections(False)
+            during = await search()
+            other = await client.call_tool("get_clause", {"clause_id": clause.clause_id})
+            allow_connections(True)
+            return before, during, other, await search()
+
+    before, during, other, after = asyncio.run(ask())
+    assert not before.is_error and during.is_error and not other.is_error
+    assert "Could not use the database" in during.content[0].text
+    assert "Traceback" not in during.content[0].text
+    assert after.content == before.content and not after.is_error
 
 
 def test_ctrl_c_stops_the_server_while_it_waits_for_its_client(dataset, case_id, tmp_path):
