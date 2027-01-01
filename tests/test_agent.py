@@ -367,3 +367,36 @@ def test_without_a_search_other_tools_do_not_exist():
     _, fake = _read_whole([call("search_contract", query="freight"), _right()])
     (message,) = _last_messages(fake)
     assert message.text == "There is no tool called search_contract."
+
+
+def test_each_tool_call_is_recorded():
+    result, fake = _investigate(
+        [
+            call("search_contract", query="fuel surcharge"),
+            call("get_clause", clause_id="99"),
+            _right(),
+        ]
+    )
+    assert [step.name for step in result.steps] == ["search_contract", "get_clause"]
+    assert [step.arguments for step in result.steps] == [
+        {"query": "fuel surcharge"},
+        {"clause_id": "99"},
+    ]
+    shown = [m.text for m in fake.requests[-1].messages if m.role == "tool"]
+    assert [step.output for step in result.steps] == shown
+    assert "No clause 99" in result.steps[1].output
+
+
+def test_only_calls_that_reached_a_tool_are_recorded():
+    result, _ = _investigate(
+        [
+            call("delete_order", number="PO-1"),
+            _right(kind=None),
+            calls(
+                ("get_clause", {"clause_id": ANSWER.clause_id}),
+                ("submit_finding", {"clause_id": None, "reason": "None fits."}),
+            ),
+        ]
+    )
+    assert result.finding is not None
+    assert result.steps == ()

@@ -16,6 +16,7 @@ from fakes import FakeEmbedder, FakeReranker
 from psycopg.rows import dict_row
 
 from invoice_agent.cases import CaseError, CaseStore, DatabaseProblem, NotSaved, OrderChange
+from invoice_agent.result import ToolStep
 from invoice_agent.search import ClauseIndex
 
 
@@ -585,3 +586,10 @@ def test_a_decided_case_keeps_its_order(store, act):
     with pytest.raises(CaseError, match=f"is already {status}"):
         store.change_order("case-001")
     assert store.load("case-001").records == make_records()
+
+
+def test_steps_are_saved(store):
+    # A model can write a NUL, which PostgreSQL text cannot hold.
+    step = ToolStep(name="search_contract", arguments={"query": "fuel\0surcharge"}, output="[]")
+    save_case(store, steps=(step,))
+    assert store.load("case-001").proposal.result.steps == (step,)

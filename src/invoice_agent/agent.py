@@ -22,6 +22,7 @@ from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php, parse_php
 from invoice_agent.prompts import MAX_MODEL_CALLS
+from invoice_agent.result import ToolStep
 from invoice_agent.search import Search, SearchError
 from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
 from invoice_agent.tools import build_server, show
@@ -53,6 +54,7 @@ class Investigation(Record):
     finding: Finding | None
     problem: str | None
     replies: tuple[Reply, ...]
+    steps: tuple[ToolStep, ...]
 
 
 def _without_label(clause_id: object) -> object:
@@ -115,6 +117,7 @@ async def investigate(
     """Without a search, the whole contract is in the prompt and the model can only submit."""
     failure = None
     search_failures = []
+    steps = []
 
     def checked_search(query: str) -> list[Clause]:
         try:
@@ -194,7 +197,9 @@ async def investigate(
             if search_failures:
                 # The server gives the model an error text, which it could take for "not found".
                 raise search_failures[0]
-            return "\n".join(block.text for block in result.content) or "Nothing found."
+            text = "\n".join(block.text for block in result.content) or "Nothing found."
+            steps.append(ToolStep(name=tool_call.name, arguments=tool_call.arguments, output=text))
+            return text
 
         def after_act(state: _State) -> str:
             finished = state["finding"] or state["problem"]
@@ -226,7 +231,9 @@ async def investigate(
     problem = state["problem"]
     if state["finding"] is None and problem is None:
         problem = f"The agent did not reach a usable finding in {MAX_MODEL_CALLS} steps."
-    return Investigation(finding=state["finding"], problem=problem, replies=state["replies"])
+    return Investigation(
+        finding=state["finding"], problem=problem, replies=state["replies"], steps=tuple(steps)
+    )
 
 
 def _describe(invoice: Invoice, match: Match) -> str:
