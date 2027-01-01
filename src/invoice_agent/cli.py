@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import signal
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext, redirect_stdout
@@ -378,6 +379,8 @@ def _mcp_server(args: argparse.Namespace) -> None:
         records, _ = load_case_files(args.data, args.case_id)
         search = _case_search(args, records)
     print(f"Serving the records of {args.case_id}. Press Ctrl+C to stop.", file=sys.stderr)
+    # Without this, Ctrl+C does nothing on Windows while the server waits for its client.
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
     build_server(records, search).run()
 
 

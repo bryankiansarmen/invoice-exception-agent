@@ -97,3 +97,48 @@ def test_hybrid_search_without_a_database(dataset, case_id, tmp_path):
     done = _start(tmp_path, case_id, "--data", str(dataset.resolve()), *hybrid)
     assert (done.returncode, done.stdout) == (2, "")
     assert "Could not use the database" in done.stderr and "Traceback" not in done.stderr
+
+
+def test_ctrl_c_stops_the_server_while_it_waits_for_its_client(dataset, case_id, tmp_path):
+    # Windows can send Ctrl+C only to a whole console, so the server raises the signal itself.
+    now = tmp_path / "now"
+    code = f"""
+import signal, sys, threading, time
+from pathlib import Path
+from invoice_agent.cli import main
+
+def press():
+    while not Path({str(now)!r}).exists():
+        time.sleep(0.05)
+    signal.raise_signal(signal.SIGINT)
+
+threading.Thread(target=press, daemon=True).start()
+sys.exit(main())
+"""
+    hello = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1"},
+        },
+    }
+    arguments = ["mcp-server", case_id, "--data", str(dataset.resolve())]
+    with subprocess.Popen(
+        [sys.executable, "-c", code, *arguments],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    ) as server:
+        try:
+            server.stdin.write(json.dumps(hello) + "\n")
+            server.stdin.flush()
+            assert json.loads(server.stdout.readline())["id"] == 1
+            now.touch()
+            server.wait(timeout=10)
+            assert "Traceback" not in server.stderr.read()
+        finally:
+            server.kill()
