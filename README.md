@@ -644,8 +644,12 @@ This run used saved model replies, so its model calls took 0.00 seconds.
 The agent reads orders, receipts and contracts with four tools. `mcp-server` offers the same tools to other
 programs that support MCP (Model Context Protocol), such as Claude Desktop. It serves one development case.
 
-In Claude Desktop, open Settings, then Developer, and choose Edit Config. It shows the file
-`claude_desktop_config.json`. Add this to it, with the full paths on your computer:
+Claude Desktop reads its servers from a file called `claude_desktop_config.json`. Some versions open it from
+Settings, then Developer, then Edit Config. The Windows version used for this check did not show that page, and its
+file was in a folder under `%LOCALAPPDATA%\Claude-Data`.
+
+Quit Claude Desktop completely and make a copy of the file. Then add the `mcpServers` part to it, with the full
+paths on your computer, and keep the settings that are already there:
 
 ```json
 {
@@ -658,8 +662,13 @@ In Claude Desktop, open Settings, then Developer, and choose Edit Config. It sho
 }
 ```
 
-Quit Claude Desktop completely and start it again. Then ask, for example: "Which clause allows the fuel surcharge
-in this contract, and was it amended?"
+Start Claude Desktop again and ask, for example: "Use the invoice-records tools. Which clause allows the fuel
+surcharge in this contract, and was it amended?"
+
+![Claude Desktop searches the contract of case-001 and answers that clause 6.3 was amended by A2.1](images/claude-desktop.png)
+
+This was tried once by hand, on 2 January 2027, with `case-001`. The clauses, dates and limits in the answer match the
+contract. It shows that the connection works, and is not a measurement of how often Claude answers correctly.
 
 - When Claude uses a tool, the records that it reads go to Anthropic. Use this only with synthetic data.
 - The tools only read. They cannot approve or post anything.
