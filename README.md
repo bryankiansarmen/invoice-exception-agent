@@ -585,6 +585,14 @@ missing:
 On Vercel, `app.py` and `vercel.json` start the server and its daily job. The page needs three settings of its own:
 see the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web#as-a-public-demo).
 
+An older version of the server cannot always read copies that a newer one saved. For example, versions from before
+the agent's steps were saved refuse every case that has the field. After going back to an older version, end all
+copies with this SQL. Visitors then have to press Start again, and the daily job deletes the old copies:
+
+```sql
+UPDATE demo.copies SET created_at = now() - interval '24 hours';
+```
+
 ### Looking at a run
 
 Phoenix shows each step of a run: what the model was sent, what it answered, its tokens, and every
@@ -673,7 +681,9 @@ contract. It shows that the connection works, and is not a measurement of how of
 - When Claude uses a tool, the records that it reads go to Anthropic. Use this only with synthetic data.
 - The tools only read. They cannot approve or post anything.
 - By default, contracts are searched by shared words, which needs no database. `--search hybrid` uses the same
-  search as the agent, and needs the database and the index.
+  search as the agent, and needs the database and the index. Claude Desktop does not pass your `DATABASE_URL` on. If
+  you use another database than the one in `compose.yaml`, add its address next to `args`:
+  `"env": {"DATABASE_URL": "postgresql://..."}`.
 
 ### Measuring
 

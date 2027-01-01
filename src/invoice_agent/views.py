@@ -1,15 +1,16 @@
 """What a person sees of a saved case. The rules for deciding it are in cases.py."""
 
 import json
+from datetime import date
 from typing import Literal
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from invoice_agent.base import Clause, Record
 from invoice_agent.cases import CaseSummary, LogEntry, SavedCase, Status
 from invoice_agent.emails import Email, draft_email
 from invoice_agent.matching import Difference
-from invoice_agent.models import Contract, ExceptionType
+from invoice_agent.models import Contract, ExceptionType, Receipt
 from invoice_agent.money import format_php
 from invoice_agent.result import Result, ToolStep, clause_title
 
@@ -63,6 +64,24 @@ class ShownStep(Record):
     asked: str
     clauses: tuple[Clause, ...]
     text: str
+
+
+# What the tools return for an order and a receipt: as on file, but with amounts as text.
+class _OrderLine(Record):
+    sku: str
+    description: str
+    quantity: int
+    unit_price: str
+
+
+class _Order(Record):
+    number: str
+    supplier_id: str
+    issue_date: date
+    lines: tuple[_OrderLine, ...]
+
+
+_ORDER_OR_RECEIPT = TypeAdapter(_Order | Receipt)
 
 
 class CaseView(Record):
@@ -136,16 +155,38 @@ def _shown_step(step: ToolStep) -> ShownStep:
     values = step.arguments.values()
     asked = ", ".join(v if isinstance(v, str) else json.dumps(v) for v in values)
     clauses, text = (), step.output
+    # Not splitlines, which also splits at characters that a clause can contain.
+    lines = text.split("\n")
     if text == "[]":
         text = "Nothing found."
     else:
         try:
-            # Not splitlines, which also splits at characters that a clause can contain.
-            clauses = tuple(Clause.model_validate_json(line) for line in text.split("\n"))
+            clauses = tuple(Clause.model_validate_json(line) for line in lines)
             text = ""
         except ValidationError:
-            pass  # An order, a receipt or an error.
+            text = _in_words(lines) or text
     return ShownStep(tool=step.name, asked=asked, clauses=clauses, text=text)
+
+
+def _in_words(lines: list[str]) -> str | None:
+    """Orders and receipts for a person to read, or None if it is something else."""
+    try:
+        records = [_ORDER_OR_RECEIPT.validate_json(line) for line in lines]
+    except ValidationError:
+        return None
+    shown = []
+    for record in records:
+        if isinstance(record, _Order):
+            shown.append(
+                f"Order {record.number} from supplier {record.supplier_id}, {record.issue_date}"
+            )
+            shown += [
+                f"{x.sku} {x.description}: {x.quantity:,} at {x.unit_price}" for x in record.lines
+            ]
+        else:
+            shown.append(f"Receipt for order {record.order_number}, {record.received_date}")
+            shown += [f"{x.sku}: {x.quantity:,}" for x in record.lines]
+    return "\n".join(shown)
 
 
 def log_line(entry: LogEntry) -> str:

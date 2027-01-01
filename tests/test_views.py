@@ -1,14 +1,17 @@
+import asyncio
 import json
 from datetime import UTC, datetime
 
 import pytest
 from builders import PDF, make_records, make_result
+from mcp import Client
 
 from invoice_agent.base import Clause
 from invoice_agent.cases import LogEntry, Proposal, SavedCase
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.result import ToolStep
+from invoice_agent.tools import build_server
 from invoice_agent.views import Decision, case_row, case_view, log_line, outcome
 
 CLEAN = {"status": "clean", "exception_type": ExceptionType.CLEAN, "reason": ""}
@@ -234,6 +237,31 @@ def test_a_search_is_shown_as_clauses():
 def test_other_answers_are_shown_as_text(output, text):
     shown = _shown_step(output=output)
     assert (shown.text, shown.clauses) == (text, ())
+
+
+def _tool_output(name, **arguments):
+    """What the real tool returns, so that a change to it is noticed here."""
+
+    async def ask():
+        async with Client(build_server(make_records(quantity=1_200), lambda query: [])) as client:
+            return (await client.call_tool(name, arguments)).content
+
+    return "\n".join(block.text for block in asyncio.run(ask()))
+
+
+def test_an_order_is_shown_in_words():
+    shown = _shown_step("get_order", {"number": "PO-1"}, _tool_output("get_order", number="PO-1"))
+    assert shown.text == (
+        "Order PO-1 from supplier SUP-01, 2026-02-01\nSKU-1 Bolts: 1,200 at PHP 90.00"
+    )
+    assert shown.clauses == ()
+
+
+def test_receipts_are_shown_in_words():
+    output = _tool_output("get_receipts", order_number="PO-1")
+    shown = _shown_step("get_receipts", {"order_number": "PO-1"}, f"{output}\n{output}")
+    receipt = "Receipt for order PO-1, 2026-02-15\nSKU-1: 10"
+    assert shown.text == f"{receipt}\n{receipt}"
 
 
 @pytest.mark.parametrize("text", ["<img src=x onerror=alert(1)>", "One.\u2028Two."])

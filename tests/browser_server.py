@@ -46,6 +46,27 @@ STEPS = (
         "Use search_contract to find its number.",
     ),
 )
+STEPS_FOR_A_PERSON = (
+    ToolStep(
+        name="get_order",
+        arguments={"number": "PO-1"},
+        output='{"number":"PO-1","supplier_id":"SUP-01","issue_date":"2026-02-01","lines":'
+        '[{"sku":"SKU-1","description":"<i>Bolts</i>","quantity":10,"unit_price":"PHP 90.00"}]}',
+    ),
+    ToolStep(
+        name="get_receipts",
+        arguments={"order_number": "PO-1"},
+        output='{"order_number":"PO-1","received_date":"2026-02-15","lines":'
+        '[{"sku":"SKU-1","quantity":10}]}',
+    ),
+    # The model can repeat what it read in the contract.
+    ToolStep(
+        name="get_clause",
+        arguments={"clause_id": "<u>99</u>"},
+        output="Error executing tool get_clause: No clause <u>99</u>. "
+        "Use search_contract to find its number.",
+    ),
+)
 CASES = {
     "case-001": {
         "settlement": CHARGE_AND_PRICE,
@@ -72,6 +93,12 @@ CASES = {
         "status": "needs_person",
         "settlement": None,
         "reason": "The invoice lists SKU-1 more than once.",
+    },
+    "case-010": {
+        "status": "needs_person",
+        "settlement": None,
+        "reason": "The model gave no usable answer.",
+        "steps": STEPS_FOR_A_PERSON,
     },
 }
 
