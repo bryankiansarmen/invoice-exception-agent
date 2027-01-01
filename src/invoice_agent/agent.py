@@ -11,7 +11,6 @@ from typing import Annotated, Literal, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
-from mcp.server.mcpserver.exceptions import ToolError
 from pydantic import BeforeValidator, Field, ValidationError
 
 from invoice_agent import prompts
@@ -124,8 +123,7 @@ async def investigate(
             return search(query)
         except SearchError as error:
             search_failures.append(error)
-            # Any other kind of error makes the server log a traceback.
-            raise ToolError(str(error)) from error
+            raise
 
     async with Client(build_server(records, checked_search)) as client:
         offered = (await client.list_tools()).tools if search is not None else ()

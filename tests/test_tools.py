@@ -8,6 +8,7 @@ from mcp import Client
 
 from invoice_agent.base import Clause
 from invoice_agent.generator import generate
+from invoice_agent.search import SearchError
 from invoice_agent.tools import build_server, search_clauses
 
 CASES = generate(7)
@@ -129,3 +130,18 @@ def test_building_a_server_leaves_logging_alone(monkeypatch):
     monkeypatch.setattr(logging.root, "handlers", [])
     build_server(CASE.records, word_search(CASE.records))
     assert logging.root.handlers == []
+
+
+def test_a_failed_search_is_an_error_the_client_can_read():
+    def search(query):
+        raise SearchError("The database stopped.")
+
+    clause = CASE.contract.clauses[0]
+    failed, found = _ask(
+        CASE.records,
+        ("search_contract", {"query": "freight"}),
+        ("get_clause", {"clause_id": clause.clause_id}),
+        search=search,
+    )
+    assert failed.is_error and "The database stopped." in _text(failed)
+    assert json.loads(_text(found)) == clause.model_dump()

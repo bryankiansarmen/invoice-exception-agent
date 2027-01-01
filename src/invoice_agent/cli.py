@@ -5,7 +5,7 @@ import json
 import os
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -51,7 +51,7 @@ from invoice_agent.langfuse_client import (
 )
 from invoice_agent.llm import ModelError, PacedModel, SavedReplies
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
-from invoice_agent.models import Answer
+from invoice_agent.models import Answer, CaseRecords
 from invoice_agent.money import amount_from_person, format_php
 from invoice_agent.result import Result
 from invoice_agent.run import run_case, to_text
@@ -69,7 +69,7 @@ from invoice_agent.storage import (
     load_split,
     write_dataset,
 )
-from invoice_agent.tools import search_clauses
+from invoice_agent.tools import build_server, search_clauses
 from invoice_agent.tracing import phoenix_exporter, start_tracing
 from invoice_agent.views import log_line, outcome
 
@@ -139,6 +139,23 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_database(run)
     run.set_defaults(run=_run)
+
+    mcp_server = commands.add_parser(
+        "mcp-server", help="let another program read one case's records, as an MCP server"
+    )
+    mcp_server.add_argument(
+        "case_id", metavar="CASE_ID", help="a development case, such as case-001"
+    )
+    mcp_server.add_argument("--data", type=Path, default=Path("data"))
+    mcp_server.add_argument(
+        "--search",
+        choices=("words", "hybrid"),
+        default="words",
+        help="how contracts are searched: by shared words only, or by keyword and meaning, which "
+        "needs the database",
+    )
+    _add_database(mcp_server)
+    mcp_server.set_defaults(run=_mcp_server)
 
     compare_methods = commands.add_parser(
         "score", help="compare the rules, one prompt and the agent on the same cases"
@@ -326,12 +343,7 @@ def _run(args: argparse.Namespace) -> None:
     records, pdf = load_case_files(args.data, args.case_id)
     key = _gemini_key()
     # Checked before the first request, so that none is wasted if the search cannot be used.
-    if args.method == "prompt":
-        search = None
-    elif args.search == "words":
-        search = partial(search_clauses, records.contract.clauses)
-    else:
-        search = _clause_index(args).for_case(args.case_id, records.contract)
+    search = None if args.method == "prompt" else _case_search(args, records)
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
     started = []
     with _tracing() as scores:
@@ -351,6 +363,22 @@ def _run(args: argparse.Namespace) -> None:
             answer = next(a for a in load_answers(args.data) if a.case_id == args.case_id)
             payable = None if result.status == "needs_person" else result.settlement.payable
             scores += _to_scores(started.pop(), answer, payable, result.clause_id)
+
+
+def _case_search(args: argparse.Namespace, records: CaseRecords) -> Search:
+    if args.search == "words":
+        return partial(search_clauses, records.contract.clauses)
+    return _clause_index(args).for_case(args.case_id, records.contract)
+
+
+def _mcp_server(args: argparse.Namespace) -> None:
+    _check_development(args.data, args.case_id)
+    # The client reads stdout, so nothing but messages can be written there.
+    with redirect_stdout(sys.stderr):
+        records, _ = load_case_files(args.data, args.case_id)
+        search = _case_search(args, records)
+    print(f"Serving the records of {args.case_id}. Press Ctrl+C to stop.", file=sys.stderr)
+    build_server(records, search).run()
 
 
 def _to_scores(
