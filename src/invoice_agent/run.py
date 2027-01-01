@@ -68,9 +68,12 @@ def _run_case(
 
     investigation = asyncio.run(investigate(invoice, records, match, model, search))
     usage = _usage((reply, *investigation.replies))
+    steps = investigation.steps
     finding = investigation.finding
     if finding is None:
-        return Result(**known, status="needs_person", reason=investigation.problem, **usage)
+        return Result(
+            **known, status="needs_person", reason=investigation.problem, steps=steps, **usage
+        )
     return Result(
         **known,
         status="proposed",
@@ -78,6 +81,7 @@ def _run_case(
         clause_id=finding.clause_id,
         amended_by=finding.amended_by,
         reason=finding.reason,
+        steps=steps,
         **usage,
     )
 

@@ -1,10 +1,18 @@
 """What the agent proposes for one case. The server reads it too, so no agent package is needed."""
 
-from typing import Literal
+from typing import Any, Literal
 
 from invoice_agent.base import Record
 from invoice_agent.matching import Settlement
 from invoice_agent.models import ExceptionType, Invoice
+
+
+class ToolStep(Record):
+    """One call to a tool: what the agent asked, and the answer it was given."""
+
+    name: str
+    arguments: dict[str, Any]
+    output: str
 
 
 class Result(Record):
@@ -22,6 +30,8 @@ class Result(Record):
     input_tokens: int
     output_tokens: int
     model_seconds: float
+    # What the agent looked up. Empty with one prompt, and in cases saved before this was recorded.
+    steps: tuple[ToolStep, ...] = ()
 
 
 def clause_title(result: Result) -> str:

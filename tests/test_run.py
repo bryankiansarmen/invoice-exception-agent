@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from fakes import FakeModel, call, printed, says, word_search
 
@@ -6,6 +8,7 @@ from invoice_agent.llm import ModelError
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
+from invoice_agent.prompts import MAX_MODEL_CALLS
 from invoice_agent.result import Result
 from invoice_agent.run import run_case, to_text
 
@@ -168,3 +171,36 @@ def test_an_item_listed_twice_needs_a_person():
     assert result.status == "needs_person" and result.settlement is None
     assert invoice.lines[0].sku in result.reason and result.model_calls == 1
     assert result.invoice == case.invoice
+
+
+def test_steps_are_kept_when_there_is_no_finding():
+    case, _ = _find("no_clause")
+    searches = [call("search_contract", query="price")] * MAX_MODEL_CALLS
+    result, _ = _run(case, says(printed(case.invoice)), *searches)
+    assert result.status == "needs_person"
+    assert [step.name for step in result.steps] == ["search_contract"] * MAX_MODEL_CALLS
+
+
+def test_steps_are_kept_with_a_proposal():
+    case, _ = _find("no_clause")
+    search = call("search_contract", query="price")
+    result, _ = _run(case, says(printed(case.invoice)), search, NO_CLAUSE)
+    assert result.status == "proposed"
+    assert [step.arguments for step in result.steps] == [{"query": "price"}]
+
+
+def test_one_prompt_has_no_steps():
+    case, _ = _find("no_clause")
+    fake = FakeModel([says(printed(case.invoice)), NO_CLAUSE])
+    pdf = render_invoice(case.invoice, case.layout)
+    result = run_case(case.case_id, case.records, pdf, fake, None)
+    assert result.status == "proposed" and result.steps == ()
+
+
+def test_a_result_without_steps_can_be_read():
+    """Cases that were saved before steps were recorded."""
+    case, _ = _find("plain")
+    result, _ = _run(case, says(printed(case.invoice)))
+    saved = result.model_dump(mode="json")
+    del saved["steps"]
+    assert Result.model_validate_json(json.dumps(saved)).steps == ()

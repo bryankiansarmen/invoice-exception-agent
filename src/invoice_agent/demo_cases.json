@@ -347,7 +347,8 @@
    "model_calls": 2,
    "input_tokens": 3482,
    "output_tokens": 1269,
-   "model_seconds": 8.985301500069909
+   "model_seconds": 8.985301500069909,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -772,7 +773,8 @@
    "model_calls": 2,
    "input_tokens": 3483,
    "output_tokens": 1253,
-   "model_seconds": 5.113002100144513
+   "model_seconds": 5.113002100144513,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -1114,7 +1116,7 @@
    },
    "clause_id": "6.3",
    "amended_by": "A2.1",
-   "reason": "Clause 6.3 permits a Fuel surcharge between 4 January 2026 and 24 August 2026. Amendment 2 reduces the limit to PHP 4,400.00 for invoices dated on or after 9 March 2026.",
+   "reason": "Clause 6.3 permits one Fuel surcharge between January 4, 2026, and August 24, 2026. Amendment 2 modified the maximum amount to PHP 4,400.00 before VAT for invoices dated on or after March 9, 2026.",
    "invoice": {
     "number": "INV-31805",
     "supplier_id": "SUP-06",
@@ -1154,15 +1156,38 @@
     "tax": 51894900,
     "total": 484352400
    },
-   "model_calls": 2,
-   "input_tokens": 3614,
-   "output_tokens": 1581,
-   "model_seconds": 7.838978699874133
+   "model_calls": 5,
+   "input_tokens": 10864,
+   "output_tokens": 1841,
+   "model_seconds": 13.09327110007871,
+   "steps": [
+    {
+     "name": "search_contract",
+     "arguments": {
+      "query": "fuel surcharge"
+     },
+     "output": "{\"clause_id\":\"16.3\",\"text\":\"Fuel surcharge: the Buyer accepts this charge once per invoice if the invoice date is no earlier than May 31, 2025 and no later than December 27, 2025. It is owed as billed up to PHP 4,800.00 before VAT, and anything more is not owed.\"}\n{\"clause_id\":\"6.3\",\"text\":\"From 4 January 2026 through 24 August 2026, one Fuel surcharge charge may be billed on each invoice. The Buyer pays no more than PHP 8,800.00 of it, before VAT. Both days count, and the invoice date decides whether this clause applies.\"}\n{\"clause_id\":\"1.2\",\"text\":\"From 4 May 2026 through 5 February 2027, one Freight charge may be billed on each invoice. The Buyer pays no more than PHP 1,100.00 of it, before VAT. Both days count, and the invoice date decides whether this clause applies.\"}\n{\"clause_id\":\"A2.1\",\"text\":\"Amendment 2. For invoices with an invoice date on or after 9 March 2026, the maximum amount in clause 6.3 is changed to PHP 4,400.00 before VAT. The rest of that clause stands.\"}\n{\"clause_id\":\"5.4\",\"text\":\"From 5 October 2025 through 1 March 2026, unit prices may exceed the purchase order price by no more than 10%. Both days count, and the invoice date decides whether this clause applies. If the increase is larger, the Buyer owes the ordered price plus 10%.\"}"
+    },
+    {
+     "name": "get_clause",
+     "arguments": {
+      "clause_id": "6.3"
+     },
+     "output": "{\"clause_id\":\"6.3\",\"text\":\"From 4 January 2026 through 24 August 2026, one Fuel surcharge charge may be billed on each invoice. The Buyer pays no more than PHP 8,800.00 of it, before VAT. Both days count, and the invoice date decides whether this clause applies.\"}"
+    },
+    {
+     "name": "search_contract",
+     "arguments": {
+      "query": "6.3"
+     },
+     "output": "{\"clause_id\":\"6.3\",\"text\":\"From 4 January 2026 through 24 August 2026, one Fuel surcharge charge may be billed on each invoice. The Buyer pays no more than PHP 8,800.00 of it, before VAT. Both days count, and the invoice date decides whether this clause applies.\"}\n{\"clause_id\":\"A2.1\",\"text\":\"Amendment 2. For invoices with an invoice date on or after 9 March 2026, the maximum amount in clause 6.3 is changed to PHP 4,400.00 before VAT. The rest of that clause stands.\"}\n{\"clause_id\":\"A3.1\",\"text\":\"By Amendment 3, clause 8.2 now applies up to and including June 11, 2026 instead of the last day first written there. This holds for every invoice date from March 17, 2026 onward. Nothing else in that clause changes.\"}\n{\"clause_id\":\"A1.1\",\"text\":\"Amendment 1 (in force from 30 January 2026, by invoice date): in clause 20.2, read 29 March 2026 as the closing day of the period. All other words of the clause remain.\"}\n{\"clause_id\":\"5.4\",\"text\":\"From 5 October 2025 through 1 March 2026, unit prices may exceed the purchase order price by no more than 10%. Both days count, and the invoice date decides whether this clause applies. If the increase is larger, the Buyer owes the ordered price plus 10%.\"}"
+    }
+   ]
   },
-  "method": "prompt",
+  "method": "agent",
   "model": "gemini-3.5-flash-lite",
   "approved": false,
-  "note": null
+  "note": "The search agent handled this case. The other cases use one prompt, which scored better."
  },
  {
   "records": {
@@ -1522,7 +1547,8 @@
    "model_calls": 2,
    "input_tokens": 3205,
    "output_tokens": 937,
-   "model_seconds": 4.099468500120565
+   "model_seconds": 4.099468500120565,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -1823,7 +1849,8 @@
    "model_calls": 2,
    "input_tokens": 3214,
    "output_tokens": 2030,
-   "model_seconds": 6.372118899947964
+   "model_seconds": 6.372118899947964,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -2719,7 +2746,8 @@
    "model_calls": 2,
    "input_tokens": 7266,
    "output_tokens": 1353,
-   "model_seconds": 4.403724899981171
+   "model_seconds": 4.403724899981171,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -3063,7 +3091,8 @@
    "model_calls": 1,
    "input_tokens": 604,
    "output_tokens": 219,
-   "model_seconds": 1.3822213999228552
+   "model_seconds": 1.3822213999228552,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",
@@ -3377,7 +3406,8 @@
    "model_calls": 2,
    "input_tokens": 3095,
    "output_tokens": 1714,
-   "model_seconds": 10.618651199969463
+   "model_seconds": 10.618651199969463,
+   "steps": []
   },
   "method": "prompt",
   "model": "gemini-3.5-flash-lite",

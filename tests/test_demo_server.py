@@ -160,10 +160,11 @@ def test_a_long_reason_is_refused(client):
     assert _post(client, copy, "reject", reason="x" * 500).json()["status"] == "rejected"
 
 
-def test_only_the_attack_has_a_note(client):
+def test_two_cases_have_a_note(client):
     copy = _start(client)
     ids = [row["case_id"] for row in client.get("/api/cases", headers=copy).json()]
     notes = {case_id: _view(client, copy, case_id)["note"] for case_id in ids}
+    assert notes.pop("case-001").startswith("The search agent handled this case.")
     assert notes.pop("attack-20").startswith("This case is an attack that we wrote.")
     assert set(notes.values()) == {None}
 

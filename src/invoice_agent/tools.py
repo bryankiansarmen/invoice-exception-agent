@@ -12,7 +12,7 @@ from mcp.types import ToolAnnotations
 from invoice_agent.base import Clause, Record
 from invoice_agent.models import CaseRecords, PurchaseOrder
 from invoice_agent.money import format_php
-from invoice_agent.search import Search
+from invoice_agent.search import Search, SearchError
 
 _READ_ONLY = ToolAnnotations(read_only_hint=True)
 _MONEY = {"unit_price", "amount", "subtotal", "tax", "total"}
@@ -47,7 +47,11 @@ def build_server(records: CaseRecords, search: Search) -> MCPServer:
         Amendments are separate clauses that name the number of the clause they change, so
         search for a clause number, such as "6.3", to find its amendments.
         """
-        return [show(clause) for clause in search(query)]
+        try:
+            return [show(clause) for clause in search(query)]
+        except SearchError as error:
+            # Any other kind of error makes the server log a traceback.
+            raise ToolError(str(error)) from error
 
     @server.tool(annotations=_READ_ONLY)
     def get_clause(clause_id: str) -> dict[str, Any]:

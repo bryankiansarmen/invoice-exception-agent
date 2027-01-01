@@ -50,12 +50,16 @@ closed after 24 hours, and a daily job then deletes it. "Start again" replaces i
 | `case-010` | A clean invoice, whose contract the AI did not read |
 | `case-026` | Already decided: a price increase that the contract does not allow |
 
+The search agent handled `case-001`, and its page shows what the agent looked up in the contract. The other cases
+use one prompt, which scored better.
+
 In `attack-20`, the AI's reason repeats the false claim. The amount is still right, because code calculates it.
 [Attacks](#attacks) has the results of all 20.
 
 ![attack-20: the proposed amount is right, but the AI's reason says that the wrong total is correct](images/demo-attack.png)
 
 - The amounts and reasons are saved results from the development cases. The demo sends nothing to an AI.
+  The agent's replies and searches for `case-001` are saved in `replies-demo/`.
 - Nothing is paid and no email is sent. The database keeps no name, email address or IP address. What you type as a
   reason is saved in your copy, so don't type anything private.
 - There is room for 200 copies at a time. One person with a script could use them all, and other visitors would see
@@ -222,7 +226,7 @@ What this check does not show:
 charge Fuel surcharge   billed PHP 4,575.00   allowed PHP 4,400.00
 Clause 6.3, as changed by Amendment 2
 Proposed total: PHP 4,843,328.00
-Model calls: 5 (10,791 tokens in, 1,771 out)
+Model calls: 5 (10,864 tokens in, 1,841 out)
 ```
 
 1. A Gemini model copies the fields from the invoice PDF. The program checks the date, amounts, item
@@ -237,6 +241,9 @@ Model calls: 5 (10,791 tokens in, 1,771 out)
 4. The program calculates the amount. The model never does arithmetic.
 
 If a check fails, or the model has no usable answer after 8 replies, the case goes to a person.
+
+`process --method agent` saves the case together with each tool call of the agent: what it asked for and what
+came back. The page shows them, so that a reviewer can see what the agent read.
 
 ### First check on ten cases
 
@@ -632,6 +639,42 @@ This run used saved model replies, so its model calls took 0.00 seconds.
 - A cost shown by Langfuse is a list price, not money spent.
 - The public demo sends no traces. Only commands that you run yourself do.
 
+### Using the tools in Claude Desktop
+
+The agent reads orders, receipts and contracts with four tools. `mcp-server` offers the same tools to other
+programs that support MCP (Model Context Protocol), such as Claude Desktop. It serves one development case.
+
+Claude Desktop reads its servers from a file called `claude_desktop_config.json`. Some versions open it from
+Settings, then Developer, then Edit Config. The Windows version used for this check did not show that page, and its
+file was in a folder under `%LOCALAPPDATA%\Claude-Data`.
+
+Quit Claude Desktop completely and make a copy of the file. Then add the `mcpServers` part to it, with the full
+paths on your computer, and keep the settings that are already there:
+
+```json
+{
+  "mcpServers": {
+    "invoice-records": {
+      "command": "C:\\path\\to\\invoice-exception-agent\\.venv\\Scripts\\invoice-agent.exe",
+      "args": ["mcp-server", "case-001", "--data", "C:\\path\\to\\invoice-exception-agent\\data"]
+    }
+  }
+}
+```
+
+Start Claude Desktop again and ask, for example: "Use the invoice-records tools. Which clause allows the fuel
+surcharge in this contract, and was it amended?"
+
+![Claude Desktop searches the contract of case-001 and answers that clause 6.3 was amended by A2.1](images/claude-desktop.png)
+
+This was tried once by hand, on 2 January 2027, with `case-001`. The clauses, dates and limits in the answer match the
+contract. It shows that the connection works, and is not a measurement of how often Claude answers correctly.
+
+- When Claude uses a tool, the records that it reads go to Anthropic. Use this only with synthetic data.
+- The tools only read. They cannot approve or post anything.
+- By default, contracts are searched by shared words, which needs no database. `--search hybrid` uses the same
+  search as the agent, and needs the database and the index.
+
 ### Measuring
 
 `invoice-agent score` runs the three methods on the 80 development cases and writes `results/agent.md`. It
@@ -682,6 +725,7 @@ the agent again, so if a case or an attack changes, it asks you to run `score` o
 
 `generate` takes `--seed` (default 7) and `--out`. `baseline` takes `--data` and `--out`.
 `run` takes `--data`, `--model` (default `gemini-3.5-flash-lite`), `--replies`, `--method` (default `prompt`) and `--search`.
+`mcp-server` takes a case ID, `--data` and `--search` (default `words`).
 `score` takes `--held-back`, `--trace` (not with `--held-back`), `--data`, `--out`, `--model` and `--replies`.
 `attack` takes `--method` (default `prompt`), `--seed` (default 7), `--out`, `--model` and `--replies` (default `.replies/score`).
 `rescore` takes `--data`, `--out` (default `results`), `--replies` (default `replies`) and `--cache` (default `.replies/score`).

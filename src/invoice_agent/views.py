@@ -1,6 +1,9 @@
 """What a person sees of a saved case. The rules for deciding it are in cases.py."""
 
+import json
 from typing import Literal
+
+from pydantic import ValidationError
 
 from invoice_agent.base import Clause, Record
 from invoice_agent.cases import CaseSummary, LogEntry, SavedCase, Status
@@ -8,7 +11,7 @@ from invoice_agent.emails import Email, draft_email
 from invoice_agent.matching import Difference
 from invoice_agent.models import Contract, ExceptionType
 from invoice_agent.money import format_php
-from invoice_agent.result import Result, clause_title
+from invoice_agent.result import Result, ToolStep, clause_title
 
 Tab = Literal["waiting", "clean", "done"]
 Action = Literal["approve", "edit", "reject"]
@@ -53,6 +56,15 @@ class ShownDifference(Difference):
     label_copied: bool
 
 
+class ShownStep(Record):
+    """What the agent looked up. The answer is either clauses or text."""
+
+    tool: str
+    asked: str
+    clauses: tuple[Clause, ...]
+    text: str
+
+
 class CaseView(Record):
     row: CaseRow
     # What a person can do now.
@@ -69,6 +81,7 @@ class CaseView(Record):
     # The draft to the supplier, if less than the billed total was approved.
     email: Email | None
     log: tuple[str, ...]
+    steps: tuple[ShownStep, ...]
     # Only in the public demo: what the visitor has to know about this case.
     note: str | None = None
 
@@ -114,8 +127,25 @@ def case_view(saved: SavedCase, note: str | None = None) -> CaseView:
         decision=decision,
         email=email,
         log=tuple(log_line(entry) for entry in saved.log),
+        steps=tuple(_shown_step(step) for step in result.steps),
         note=note,
     )
+
+
+def _shown_step(step: ToolStep) -> ShownStep:
+    values = step.arguments.values()
+    asked = ", ".join(v if isinstance(v, str) else json.dumps(v) for v in values)
+    clauses, text = (), step.output
+    if text == "[]":
+        text = "Nothing found."
+    else:
+        try:
+            # Not splitlines, which also splits at characters that a clause can contain.
+            clauses = tuple(Clause.model_validate_json(line) for line in text.split("\n"))
+            text = ""
+        except ValidationError:
+            pass  # An order, a receipt or an error.
+    return ShownStep(tool=step.name, asked=asked, clauses=clauses, text=text)
 
 
 def log_line(entry: LogEntry) -> str:
