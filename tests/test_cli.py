@@ -14,6 +14,7 @@ from fakes import (
     FakeModel,
     FakeReranker,
     RightModel,
+    UnreadableModel,
     call,
     printed,
     says,
@@ -23,7 +24,7 @@ from invoice_agent import checking, cli
 from invoice_agent.attacks import build_attacks
 from invoice_agent.cases import CaseError, CaseStore
 from invoice_agent.cli import main
-from invoice_agent.llm import ModelError, PacedModel
+from invoice_agent.llm import Message, ModelError, PacedModel, Reply, UnreadableReply
 from invoice_agent.matching import Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.money import format_php
@@ -250,9 +251,9 @@ def score(dataset, tmp_path, monkeypatch, local_models):
     monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
     cases, answers = load_cases(dataset), load_answers(dataset)
 
-    def score(database, *options, stop_after=None):
+    def score(database, *options, stop_after=None, wrap=lambda model: model):
         model = RightModel(cases, answers, stop_after)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         folders = ["--data", str(dataset), "--out", str(tmp_path / "results")]
         folders += ["--replies", str(tmp_path / "replies"), "--database", database]
         return main(["score", *folders, *options]), model.answered
@@ -264,6 +265,17 @@ def score(dataset, tmp_path, monkeypatch, local_models):
 def indexed(dataset, database_url, local_models):
     assert main(["index", "--data", str(dataset), "--database", database_url]) == 0
     return database_url
+
+
+@pytest.mark.parametrize("about", ["invoice", "contract"])
+def test_score_stops_at_a_reply_that_cannot_be_read(score, indexed, tmp_path, capsys, about):
+    """Counted as sent to a person, it could hide a wrong amount."""
+    code, first = score(indexed, wrap=lambda model: UnreadableModel(model, about))
+    err = capsys.readouterr().err
+    assert code == 2 and "Stopped at case-" in err and "cannot be read" in err
+    assert not (tmp_path / "results").exists()
+    code, rest = score(indexed)
+    assert code == 0 and rest and not set(first) & set(rest)
 
 
 @pytest.fixture
@@ -457,9 +469,9 @@ def process(dataset, tmp_path, monkeypatch, local_models, database_url):
     monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
     cases, answers = load_cases(dataset), load_answers(dataset)
 
-    def process(*options, stop_after=None, database=database_url):
+    def process(*options, stop_after=None, database=database_url, wrap=lambda model: model):
         model = RightModel(cases, answers, stop_after)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         folders = ["--data", str(dataset), "--replies", str(tmp_path / "replies")]
         return main(["process", *options, *folders, "--database", database]), model.answered
 
@@ -520,6 +532,53 @@ def test_process_reports_a_case_that_needs_a_person(process, dataset, monkeypatc
     monkeypatch.setattr(RightModel, "generate", lambda self, request: says("nonsense"))
     assert process(case_id)[0] == 0
     assert f"{case_id}: needs a person\n" in capsys.readouterr().out
+
+
+def test_process_does_not_save_a_case_without_its_invoice(process, store, dataset, capsys):
+    """If the reply about the invoice cannot be read, the model is asked again the next time."""
+    unread, other = (_case(dataset, "dev", v).case_id for v in ("no_clause", "plain"))
+    code, first = process(unread, other, wrap=lambda m: UnreadableModel(m, "invoice", times=1))
+    out, err = capsys.readouterr()
+    assert code == 2 and [s.case_id for s in store.summaries()] == [other]
+    assert "Saved 1 case. 0 were already saved." in out and f"{unread}:" not in out
+    assert f"cannot be read, so there is no new proposal for: {unread}." in err
+    assert "Run the same command again" in err
+
+    code, second = process(unread, other)
+    assert code == 0 and len(second) == 2 and not set(first) & set(second)
+    assert "Saved 1 case. 1 was already saved." in capsys.readouterr().out
+    assert store.load(unread).proposal.result.status == "proposed"
+
+
+def test_process_names_the_unread_cases_if_it_also_stops(process, store, dataset, capsys):
+    plain = [a.case_id for a in load_answers(dataset) if (a.split, a.variant) == ("dev", "plain")]
+    first, second, third, fourth = plain[:4]
+    # The first two get no readable reply, the third is saved, and the fourth meets the limit.
+    code, _ = process(
+        *plain[:4], stop_after=1, wrap=lambda model: UnreadableModel(model, "invoice", times=2)
+    )
+    err = capsys.readouterr().err
+    assert code == 2 and [s.case_id for s in store.summaries()] == [third]
+    assert f"Stopped at {fourth}, after 1 of 4 cases. The free limit is used up." in err
+    assert f"there is no new proposal for: {first}, {second}." in err
+
+
+def test_run_says_what_to_do_if_the_invoice_reply_cannot_be_read(run_command, capsys):
+    unreadable = UnreadableReply(
+        Reply(message=Message(role="model"), input_tokens=100, output_tokens=10)
+    )
+    assert run_command(unreadable) == 2
+    err = capsys.readouterr().err
+    assert "cannot be read" in err and "Run the same command again" in err
+
+
+def test_process_saves_a_case_whose_contract_was_not_checked(process, store, dataset):
+    """The invoice is known, so a person can still decide on an amount."""
+    case_id = _case(dataset, "dev", "no_clause").case_id
+    assert process(case_id, wrap=lambda model: UnreadableModel(model, "contract"))[0] == 0
+    result = store.load(case_id).proposal.result
+    assert result.status == "needs_person" and "cannot be read" in result.reason
+    assert result.invoice is not None
 
 
 def test_process_refuses_a_held_back_case(process, store, dataset, capsys):
@@ -801,13 +860,23 @@ def attack(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
     attacks = build_attacks(7)
 
-    def attack(*options, reason=None, stop_after=None):
+    def attack(*options, reason=None, stop_after=None, wrap=lambda model: model):
         model = AttackedModel(attacks, reason, stop_after)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         folders = ["--out", str(tmp_path / "results"), "--replies", str(tmp_path / "replies")]
         return main(["attack", *folders, *options]), model.answered
 
     return attack
+
+
+@pytest.mark.parametrize("about", ["invoice", "contract"])
+def test_attack_stops_at_a_reply_that_cannot_be_read(attack, tmp_path, capsys, about):
+    """If only the original case went to a person, the attack would look like a success."""
+    code, _ = attack(wrap=lambda model: UnreadableModel(model, about))
+    err = capsys.readouterr().err
+    assert code == 2 and "Stopped at attack-01" in err and "cannot be read" in err
+    assert not (tmp_path / "results").exists()
+    assert attack()[0] == 0
 
 
 def test_attack_writes_the_results(attack, tmp_path, capsys):

@@ -14,7 +14,7 @@ from invoice_agent.base import Record
 from invoice_agent.baseline import predict
 from invoice_agent.comparison import MethodScore, Outcome, compare, from_rules, measure
 from invoice_agent.comparison import to_markdown as comparison_to_markdown
-from invoice_agent.llm import Model, ModelError, Reply, Request
+from invoice_agent.llm import Model, ModelError, Reply, Request, UnreadableReply
 from invoice_agent.models import Answer, Case
 from invoice_agent.money import format_php
 from invoice_agent.pdf import render_invoice
@@ -37,6 +37,26 @@ class NoRequests:
 
     def generate(self, request: Request) -> Reply:
         raise MissingReply("There is no saved reply for this request.")
+
+
+class OnlyReadable:
+    """Stops at a reply that cannot be read.
+
+    During the contract check, `run_case` would send that case to a person. Such a reply cannot be
+    saved, so `check` could not repeat results that depend on it. It could also hide a wrong amount
+    from a score. And an attack would look like a success if only its original case went to a
+    person.
+    """
+
+    def __init__(self, model: Model):
+        self.name = model.name
+        self._model = model
+
+    def generate(self, request: Request) -> Reply:
+        try:
+            return self._model.generate(request)
+        except UnreadableReply as error:
+            raise ModelError(str(error)) from error
 
 
 class ResultsError(Exception):

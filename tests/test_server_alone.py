@@ -10,6 +10,7 @@ HEAVY = {
     "httpx",
     "httpx2",
     "langgraph",
+    "langsmith",
     "mcp",
     "opentelemetry.sdk",
     "pgvector",

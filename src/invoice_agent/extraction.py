@@ -57,6 +57,7 @@ class _Printed(Record):
 
 def extract_invoice(pdf: bytes, records: CaseRecords, model: Model) -> tuple[Invoice, Reply]:
     text = _text(pdf)
+    # An `UnreadableReply` is no ExtractionError: nothing is wrong with the invoice.
     reply = model.generate(
         Request(
             system=prompts.EXTRACT_INVOICE,

@@ -5,7 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from fakes import PromptModel
+from fakes import PromptModel, UnreadableModel
 
 from invoice_agent import cli, prompts
 from invoice_agent.attacks import build_attacks
@@ -35,13 +35,13 @@ def _rescore(dataset, folders, monkeypatch):
     """Run the command with a model that ignores attacks, and return what it answered."""
     cases, answers, attacks = load_cases(dataset), load_answers(dataset), build_attacks(7)
 
-    def rescore(*options, stop_after=None):
+    def rescore(*options, stop_after=None, wrap=lambda model: model):
         monkeypatch.setenv("GEMINI_API_KEY", "test-key")
         monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
         model = PromptModel(cases, answers, attacks, stop_after)
         # Saved replies are found by the name of the model too.
         monkeypatch.setattr(model, "name", cli._MODEL, raising=False)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         paths = ["--data", str(dataset), "--out", str(folders.results)]
         paths += ["--replies", str(folders.replies), "--cache", str(folders.cache)]
         return main(["rescore", *paths, *options]), model.answered
@@ -117,6 +117,20 @@ def test_rescore_stopped_halfway_changes_no_results(rescore, folders, capsys):
     assert code == 2 and "Run the same command again" in capsys.readouterr().err
     assert _contents(folders.results) == before
     assert extra.exists() and len(list(folders.replies.iterdir())) == 31
+    code, rest = rescore()
+    assert code == 0 and rest and not set(first) & set(rest)
+    assert not extra.exists()
+
+
+@pytest.mark.parametrize("about", ["invoice", "contract"])
+def test_rescore_stops_at_a_reply_that_cannot_be_read(rescore, folders, capsys, about):
+    """It cannot be saved, so `check` could not repeat the results."""
+    extra = _extra_reply(folders)
+    before = _contents(folders.results)
+    code, first = rescore(wrap=lambda model: UnreadableModel(model, about))
+    err = capsys.readouterr().err
+    assert code == 2 and "cannot be read" in err and "Run the same command again" in err
+    assert _contents(folders.results) == before and extra.exists()
     code, rest = rescore()
     assert code == 0 and rest and not set(first) & set(rest)
     assert not extra.exists()

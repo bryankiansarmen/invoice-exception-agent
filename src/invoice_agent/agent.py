@@ -5,10 +5,12 @@ calculates the amount.
 """
 
 import json
+import os
 import re
 from datetime import date
 from typing import Annotated, Literal, TypedDict
 
+import langsmith
 from langgraph.graph import END, START, StateGraph
 from mcp import Client
 from pydantic import BeforeValidator, Field, ValidationError
@@ -16,7 +18,16 @@ from pydantic import BeforeValidator, Field, ValidationError
 from invoice_agent import prompts
 from invoice_agent.base import Clause, Record
 from invoice_agent.langfuse_client import OBSERVATION_TYPE
-from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCall, ToolSpec
+from invoice_agent.llm import (
+    Message,
+    Model,
+    ModelError,
+    Reply,
+    Request,
+    ToolCall,
+    ToolSpec,
+    UnreadableReply,
+)
 from invoice_agent.matching import Match, Settlement, settle
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php, parse_php
@@ -26,6 +37,14 @@ from invoice_agent.search import Search, SearchError
 from invoice_agent.terms import PermittedCharge, PriceIncrease, ShortDelivery, TaxExempt, Term
 from invoice_agent.tools import build_server, show
 from invoice_agent.tracing import open_span
+
+# LangGraph sends every step to LangSmith if the computer has the settings for it. Case data must
+# only go where this program sends it, so this is off for every graph, whatever the settings are.
+langsmith.configure(enabled=False)
+# Two old settings for the same thing. While tracing is off, LangChain stops every graph with an
+# error if it finds one of them.
+for _name in ("LANGCHAIN_TRACING", "LANGCHAIN_HANDLER"):
+    os.environ.pop(_name, None)
 
 _CALL_A_TOOL = "Reply with a tool call. When you know the clause, call submit_finding."
 _SUBMIT = "submit_finding"
@@ -143,9 +162,13 @@ async def investigate(
         system = prompts.READ_WHOLE_CONTRACT if whole else prompts.SEARCH_CONTRACT
 
         async def ask(state: _State) -> dict:
-            reply = model.generate(
-                Request(system=system, messages=state["messages"], tools=tools, thinking="medium")
+            request = Request(
+                system=system, messages=state["messages"], tools=tools, thinking="medium"
             )
+            try:
+                reply = model.generate(request)
+            except UnreadableReply as error:
+                return {"replies": (*state["replies"], error.reply), "problem": str(error)}
             return {"replies": (*state["replies"], reply)}
 
         async def act(state: _State) -> dict:
@@ -207,7 +230,7 @@ async def investigate(
         graph.add_node("ask", ask)
         graph.add_node("act", act)
         graph.add_edge(START, "ask")
-        graph.add_edge("ask", "act")
+        graph.add_conditional_edges("ask", lambda s: END if s["problem"] else "act", ["act", END])
         graph.add_conditional_edges("act", after_act, ["ask", END])
         described = _describe(invoice, match)
         if search is None:

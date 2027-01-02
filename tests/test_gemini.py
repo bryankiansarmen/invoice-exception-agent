@@ -11,7 +11,7 @@ from google.genai import errors, types
 
 from invoice_agent import gemini
 from invoice_agent.gemini import GeminiModel
-from invoice_agent.llm import Message, ModelError, Reply, Request, ToolSpec
+from invoice_agent.llm import Message, ModelError, Reply, Request, ToolSpec, UnreadableReply
 
 ASK = Message(role="user", text="Check this.")
 
@@ -185,3 +185,20 @@ def test_requests_have_a_time_limit(monkeypatch):
     GeminiModel("gemini-test", "key")
     assert made["http_options"].timeout == 120_000  # milliseconds
     assert made["http_options"].retry_options.attempts == 3
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        types.Part(text="bad \ud800"),
+        types.Part(text="bad \ud800", thought=True),
+        types.Part(function_call=types.FunctionCall(name="search", args={"query": "bad \ud800"})),
+    ],
+)
+def test_a_reply_with_a_broken_character_is_refused(part):
+    """Half of a pair, as JSON can hold it. Such a text cannot be saved or sent back."""
+    with pytest.raises(UnreadableReply, match="cannot be read") as raised:
+        _generate(_response(part), Request(system="s", messages=(ASK,)))
+    reply = raised.value.reply
+    assert (reply.input_tokens, reply.output_tokens) == (50, 12)
+    assert reply.message == Message(role="model")

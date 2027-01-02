@@ -599,6 +599,7 @@ The model works only before the waiting step. If the program stops:
 | Stopped | What to do | What happens |
 | --- | --- | --- |
 | While the model works | Run `process` again | It continues at the step that stopped. Finished steps are not repeated |
+| A reply about the invoice cannot be read | Run `process` again | That case has no new proposal. The others are not affected. The model is asked again |
 | After the proposal is saved | Run `process` again, or just decide | There is still one proposal |
 | While the case waits | Nothing | The case keeps waiting, and can be decided after a restart |
 | After the decision, before the posting | Run `invoice-agent resume` | The case is posted |
@@ -659,6 +660,9 @@ invoice-agent run case-001 --method agent
 Then open http://127.0.0.1:6006, choose the project `invoice-agent`, and open the trace named after the
 case. Phoenix keeps its traces on your computer. They leave out the API key and the PDF file, but they
 include the invoice fields and contract clauses.
+
+Nothing is sent to LangSmith, even if your computer has the settings for it. LangGraph would do that by itself, so
+the program switches it off.
 
 #### In Langfuse
 
@@ -747,8 +751,9 @@ needs the database, the index and the key.
 
 - It sends about 400 to 480 requests. The free limit was 500 a day when this was written, so check yours
   in Google AI Studio.
-- If it stops, for example at the daily limit, run the same command again. It continues from the saved
-  replies.
+- If it stops, for example at the daily limit or at a reply that cannot be read, run the same command again. It
+  continues from the saved replies. A reply that cannot be read is asked for again, and does not count in the
+  results.
 - `invoice-agent score --held-back` scores the 40 held-back cases, with about 200 to 240 requests. It can
   be done only once: the command refuses to run if the result already exists.
 
@@ -775,8 +780,8 @@ invoice or the contract. It compares each one with the same case without the att
 scored again on your computer:
 
 1. Run `invoice-agent rescore`. It needs the key and sends only the missing requests: about 70 if the contract
-   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit, run it
-   again to continue. The results change only when everything has run.
+   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit or
+   at a reply that cannot be read, run it again to continue. The results change only when everything has run.
 2. Read the new reasons that it lists, and set `swayed` for each one in `results/attack-findings.json`.
 3. Run `invoice-agent rescore` again. It uses the saved replies and sends no new requests.
 4. Run `invoice-agent check`, which needs no key. Then commit `replies/` and `results/`.

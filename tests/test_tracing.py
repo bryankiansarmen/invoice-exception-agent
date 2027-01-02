@@ -1,9 +1,13 @@
 import json
 import logging
+import os
+import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
-from fakes import FakeModel, call, calls, printed, says, word_search
+from fakes import FakeModel, LangfuseServer, call, calls, printed, says, word_search
 from opentelemetry import trace
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
@@ -11,7 +15,7 @@ from test_agent import _right
 
 from invoice_agent import cli
 from invoice_agent.generator import generate
-from invoice_agent.llm import ModelError, SavedReplies
+from invoice_agent.llm import Message, ModelError, Reply, SavedReplies, UnreadableReply
 from invoice_agent.pdf import render_invoice
 from invoice_agent.run import run_case
 from invoice_agent.tracing import phoenix_exporter, start_tracing
@@ -192,3 +196,31 @@ def test_only_the_first_failure_is_waited_for(capsys):
     assert stop() == {"test"}
     assert time.monotonic() - started < 6
     assert len(capsys.readouterr().err.splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "switch",
+    ["LANGSMITH_TRACING", "LANGCHAIN_TRACING_V2", "LANGCHAIN_TRACING", "LANGCHAIN_HANDLER"],
+)
+def test_nothing_is_sent_to_langsmith(switch):
+    """LangGraph would send the invoice and the contract if these settings are on the computer."""
+    with LangfuseServer() as server:  # Any server that keeps what it receives.
+        settings = {switch: "true", "LANGSMITH_ENDPOINT": server.url, "LANGSMITH_API_KEY": "test"}
+        # In a new process, because the library remembers the settings it has read.
+        done = subprocess.run(
+            [sys.executable, str(Path(__file__).with_name("langsmith_process.py"))],
+            env={**os.environ, **settings},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert done.stdout == "proposed\n"
+        assert [request.path for request in server.requests] == []
+
+
+def test_an_unreadable_reply_still_shows_its_tokens():
+    used = Reply(message=Message(role="model"), input_tokens=100, output_tokens=10)
+    _, spans = _traced(lambda: _run(_find("plain"), UnreadableReply(used)))
+    (span,) = _of_kind(spans, "LLM")
+    assert span.status.status_code is StatusCode.ERROR
+    assert span.attributes.get("llm.token_count.total") == 110

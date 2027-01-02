@@ -7,8 +7,9 @@ import httpx
 import httpx2
 from google import genai
 from google.genai import errors, types
+from pydantic_core import PydanticSerializationError
 
-from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall
+from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall, UnreadableReply
 
 _RETRY = types.HttpRetryOptions(attempts=3, initial_delay=5, max_delay=30)
 _TIMEOUT = 120_000  # Milliseconds, for each attempt. A timeout counts as an attempt that failed.
@@ -38,7 +39,14 @@ class GeminiModel:
             raise ModelError(self._explain(error)) from error
         except (httpx.HTTPError, httpx2.HTTPError) as error:
             raise ModelError(f"Could not reach Gemini: {error}") from error
-        return _reply(response, time.perf_counter() - self._started)
+        reply = _reply(response, time.perf_counter() - self._started)
+        try:
+            reply.model_dump_json()
+        except PydanticSerializationError as error:
+            # Half of a surrogate pair: JSON can hold one, but UTF-8 cannot.
+            unread = reply.model_copy(update={"message": Message(role="model")})
+            raise UnreadableReply(unread) from error
+        return reply
 
     def _start_clock(self, _attempt: object = None) -> None:
         self._started = time.perf_counter()

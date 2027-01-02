@@ -68,6 +68,17 @@ class Reply(_Saved):
     seconds: float = 0.0
 
 
+class UnreadableReply(ModelError):
+    """The model answered, but with text that cannot be saved or sent back.
+
+    `reply` has no message, only what the call used.
+    """
+
+    def __init__(self, reply: Reply):
+        super().__init__("The model's reply has characters that cannot be read.")
+        self.reply = reply
+
+
 class Model(Protocol):
     name: str
 
@@ -91,19 +102,25 @@ class TracedModel:
                 unwanted = {"tools": True, "messages": {"__all__": {"pdf", "raw"}}}
                 asked = request.model_dump_json(exclude=unwanted, exclude_defaults=True)
                 span.set_attributes({"input.value": asked, "input.mime_type": "application/json"})
-            reply = self._model.generate(request)
+            try:
+                reply = self._model.generate(request)
+            except UnreadableReply as error:
+                span.set_attributes(_usage(error.reply))
+                raise
             if span.is_recording():
                 said = reply.message.model_dump_json(exclude={"raw"}, exclude_defaults=True)
                 span.set_attributes({"output.value": said, "output.mime_type": "application/json"})
-            span.set_attributes(
-                {
-                    "llm.token_count.prompt": reply.input_tokens,
-                    "llm.token_count.completion": reply.output_tokens,
-                    "llm.token_count.total": reply.input_tokens + reply.output_tokens,
-                    "reply.seconds": reply.seconds,
-                }
-            )
+            span.set_attributes(_usage(reply))
             return reply
+
+
+def _usage(reply: Reply) -> dict[str, float]:
+    return {
+        "llm.token_count.prompt": reply.input_tokens,
+        "llm.token_count.completion": reply.output_tokens,
+        "llm.token_count.total": reply.input_tokens + reply.output_tokens,
+        "reply.seconds": reply.seconds,
+    }
 
 
 class PacedModel:
