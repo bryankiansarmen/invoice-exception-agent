@@ -270,7 +270,7 @@ The page has three tabs:
 - **Waiting:** the exceptions. Each one opens with the billed and proposed amounts, the reason, the
   contract clause, the invoice PDF and the log.
 - **Clean, contract not checked:** invoices that match their records. They can be approved from the list.
-- **Done:** the cases that are posted, closed or rejected.
+- **Done:** the cases that are approved, posted, closed or rejected.
 
 The same steps from the command line:
 
@@ -308,7 +308,7 @@ The database itself refuses to:
 
 - post an amount without a decision to approve or edit, or an amount that differs from that decision
 - post a case twice
-- post the same invoice number from the same supplier twice
+- approve or post the same invoice number from the same supplier twice
 
 If less than the billed total is approved, or the invoice is rejected, the page also shows a draft email to
 the supplier, with a copy button. This is the one for `case-001`:
@@ -565,6 +565,15 @@ port 3000.
 
 If you installed this project before the server was added, run `pip install -e ".[dev]"` once more first.
 Then follow the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web) to start the page.
+
+Deciding and posting are two steps, although `decide` and the page still do both at once:
+
+- The decision also reserves the invoice number. No other case from that supplier can then be approved with the
+  same number, even if nothing is posted yet.
+- Posting can happen later. Until then, the case shows as approved, not posted yet. Posting it again changes
+  nothing.
+- `src/invoice_agent/actions.py` has an MCP tool for the second step. It takes a case and a proposal number, but
+  no amount: it posts what the person approved. No command starts it yet, and the agent cannot see or call it.
 
 `invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings and the log. Do this after
 generating a dataset with another seed, because `process` would otherwise skip the old cases.
