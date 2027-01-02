@@ -419,6 +419,7 @@ def test_an_approval_does_not_wait_forever_for_another_program(
     with _held(database_url, "case-001/1"):
         assert workflow.approve("case-001", number, "Ana") == "approved"
     assert "another program" in caplog.text
+    assert "Run `invoice-agent resume`" in caplog.text and "same command" not in caplog.text
     assert workflow.resume() == [("case-001", "posted")]
     assert _count_postings(database_url) == 1
 

@@ -142,11 +142,14 @@ class CaseWorkflow(CaseStore):
         try:
             self._move(case_id, proposal_id)
         except Exception as error:
+            # The cause, because a `DatabaseProblem` says to run the same command again.
+            cause = error.__cause__ or error
             _log.warning(
-                "The decision on %s is saved, but its workflow stopped. %s: %s",
+                "The decision on %s is saved, but its workflow stopped. %s: %s\n"
+                "Run `invoice-agent resume`.",
                 case_id,
-                type(error).__name__,
-                error,
+                type(cause).__name__,
+                cause,
             )
         if status != "approved":
             return status

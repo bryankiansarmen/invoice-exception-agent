@@ -459,8 +459,9 @@ docker compose run --rm app process case-001 case-002 case-005
 Then open http://127.0.0.1:3000. `process` without case IDs does all 80 development cases, with about 135
 requests. Google may use free-tier requests to improve its products, so send only synthetic data.
 
-When the page says to run `invoice-agent process`, run `docker compose run --rm app process` instead. The
-other `invoice-agent` commands work the same way.
+When the page says to run `invoice-agent process` or `invoice-agent resume`, run
+`docker compose run --rm app process` or `docker compose run --rm app resume` instead. The other
+`invoice-agent` commands work the same way.
 
 These environment variables are optional. Set them before `docker compose up`:
 
@@ -606,9 +607,10 @@ The model works only before the waiting step. If the program stops:
 - The tests kill a real program at each of the last four points, and find exactly one posting each time.
 - The case tables stay in charge, and the workflow only orders the steps. A decision is saved in the tables
   first. If a checkpoint is missing or cannot be read, the workflow starts again at the waiting step.
-- If some of the checkpoint tables are missing, approved cases stay unposted, also after `resume`. Delete all
-  of the checkpoints, then run `invoice-agent resume`. The cases and decisions are kept. Only a case that was not
-  saved yet starts from the beginning:
+- If checkpoint tables or some of their rows are lost, `process` can fail again and again, and approved cases
+  can stay unposted, also after `resume`. Delete all of the checkpoints, then run `process` or
+  `invoice-agent resume` again. The cases and decisions are kept. Only a case that was not saved yet starts from
+  the beginning:
 
   ```
   docker compose exec db psql -U postgres -c "DROP SCHEMA workflow CASCADE"
