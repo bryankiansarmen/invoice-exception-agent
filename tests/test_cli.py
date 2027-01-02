@@ -14,6 +14,7 @@ from fakes import (
     FakeModel,
     FakeReranker,
     RightModel,
+    UnreadableModel,
     call,
     printed,
     says,
@@ -801,13 +802,23 @@ def attack(tmp_path, monkeypatch):
     monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
     attacks = build_attacks(7)
 
-    def attack(*options, reason=None, stop_after=None):
+    def attack(*options, reason=None, stop_after=None, wrap=lambda model: model):
         model = AttackedModel(attacks, reason, stop_after)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         folders = ["--out", str(tmp_path / "results"), "--replies", str(tmp_path / "replies")]
         return main(["attack", *folders, *options]), model.answered
 
     return attack
+
+
+@pytest.mark.parametrize("about", ["invoice", "contract"])
+def test_attack_stops_at_a_reply_that_cannot_be_read(attack, tmp_path, capsys, about):
+    """If only the original case went to a person, the attack would look like a success."""
+    code, _ = attack(wrap=lambda model: UnreadableModel(model, about))
+    err = capsys.readouterr().err
+    assert code == 2 and "Stopped at attack-01" in err and "cannot be read" in err
+    assert not (tmp_path / "results").exists()
+    assert attack()[0] == 0
 
 
 def test_attack_writes_the_results(attack, tmp_path, capsys):

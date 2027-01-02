@@ -778,8 +778,8 @@ invoice or the contract. It compares each one with the same case without the att
 scored again on your computer:
 
 1. Run `invoice-agent rescore`. It needs the key and sends only the missing requests: about 70 if the contract
-   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit, run it
-   again to continue. The results change only when everything has run.
+   prompt changed, and about 160 if both prompts did. If it stops, for example at the daily limit or
+   at a reply that cannot be read, run it again to continue. The results change only when everything has run.
 2. Read the new reasons that it lists, and set `swayed` for each one in `results/attack-findings.json`.
 3. Run `invoice-agent rescore` again. It uses the saved replies and sends no new requests.
 4. Run `invoice-agent check`, which needs no key. Then commit `replies/` and `results/`.

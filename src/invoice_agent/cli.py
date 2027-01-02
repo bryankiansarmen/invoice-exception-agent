@@ -30,6 +30,7 @@ from invoice_agent.baseline import predict
 from invoice_agent.cases import CaseError, CaseStore, CaseSummary, SavedCase
 from invoice_agent.checking import (
     NoRequests,
+    OnlyReadable,
     ResultsError,
     check,
     load,
@@ -708,7 +709,7 @@ def _attack(args: argparse.Namespace) -> None:
     attacks = build_attacks(args.seed)
     searches = _attack_searches(args, attacks) if args.method == "agent" else {}
     # The pace is inside, so that a saved reply does not wait.
-    model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
+    model = OnlyReadable(SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies))
     pairs = []
     for done, attack in enumerate(attacks):
         try:
@@ -778,7 +779,9 @@ def _rescore(args: argparse.Namespace) -> None:
     committed = SavedReplies(model, args.replies)
     try:
         run = run_prompt(
-            args.data, committed, lambda text: print(text, file=sys.stderr, flush=True)
+            args.data,
+            OnlyReadable(committed),
+            lambda text: print(text, file=sys.stderr, flush=True),
         )
     except ModelError as error:
         raise CommandError(

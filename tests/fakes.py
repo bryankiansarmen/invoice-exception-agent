@@ -15,7 +15,7 @@ from opentelemetry.proto.trace.v1.trace_pb2 import Span
 from pypdf import PdfReader
 
 from invoice_agent.attacks import Attack
-from invoice_agent.llm import Message, ModelError, Reply, Request, ToolCall
+from invoice_agent.llm import Message, Model, ModelError, Reply, Request, ToolCall, UnreadableReply
 from invoice_agent.models import Answer, Case, CaseRecords, Invoice
 from invoice_agent.money import format_php
 from invoice_agent.search import Search
@@ -229,6 +229,21 @@ class PromptModel(AttackedModel):
     ):
         super().__init__(attacks, stop_after=stop_after)
         self._original = RightModel(cases, answers)
+
+
+class UnreadableModel:
+    """Answers like `model`, until a request about the invoice or the contract comes."""
+
+    def __init__(self, model: Model, about: str):
+        self.name = model.name
+        self._model = model
+        self._about = about
+
+    def generate(self, request: Request) -> Reply:
+        if self._about == ("contract" if request.messages[0].pdf is None else "invoice"):
+            used = Reply(message=Message(role="model"), input_tokens=100, output_tokens=10)
+            raise UnreadableReply(used)
+        return self._model.generate(request)
 
 
 class Received(NamedTuple):
