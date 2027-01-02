@@ -3,6 +3,7 @@
 from datetime import date
 
 import psycopg
+from old_tables import OLD_TABLES
 
 from invoice_agent.base import Clause
 from invoice_agent.matching import Difference, Settlement
@@ -99,3 +100,36 @@ def change_records(url, records, case_id="case-001"):
     sql = "UPDATE invoice_agent.cases SET records = %s WHERE case_id = %s"
     with psycopg.connect(url) as connection:
         connection.execute(sql, (records.model_dump_json(), case_id))
+
+
+def save_old_cases(url):
+    """Cases from the version before. case-001 is posted, and case-002 waits."""
+    records, result = make_records().model_dump_json(), make_result()
+    with psycopg.connect(url) as connection:
+        connection.execute(OLD_TABLES)
+        for number, (case_id, status) in enumerate(
+            [("case-001", "posted"), ("case-002", "waiting")], start=1
+        ):
+            invoice = make_invoice(number=f"INV-{number}")
+            proposed = result.model_copy(update={"case_id": case_id, "invoice": invoice})
+            connection.execute(
+                "INSERT INTO invoice_agent.cases VALUES (%s, %s, %s, %s)",
+                (case_id, status, records, PDF),
+            )
+            connection.execute(
+                "INSERT INTO invoice_agent.proposals (case_id, method, model, records, result) "
+                "VALUES (%s, 'prompt', 'fake', %s, %s)",
+                (case_id, records, proposed.model_dump_json()),
+            )
+            connection.execute(
+                "INSERT INTO invoice_agent.log (case_id, event, details) "
+                "VALUES (%s, 'proposed', '{}')",
+                (case_id,),
+            )
+        connection.execute(
+            "INSERT INTO invoice_agent.decisions "
+            "VALUES ('case-001', 1, 'approved', 100800, '', 'Ana')"
+        )
+        connection.execute(
+            "INSERT INTO invoice_agent.postings VALUES ('case-001', 100800, 'SUP-01', 'INV-1')"
+        )

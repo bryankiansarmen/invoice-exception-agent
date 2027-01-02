@@ -4,14 +4,25 @@ Every statement has a {schema} to fill in, because each copy for the demo has it
 """
 
 # Rows in these are never changed or removed, only added.
-_PERMANENT = ("proposals", "decisions", "postings", "log")
+_PERMANENT = ("proposals", "decisions", "invoice_claims", "postings", "log")
+
+_STATUS = "status IN ('waiting', 'outdated', 'approved', 'posted', 'closed', 'rejected')"
+_CLAIMS = """-- The invoice numbers that a person allowed an amount for, posted or not.
+CREATE TABLE IF NOT EXISTS {schema}.invoice_claims (
+    case_id text PRIMARY KEY REFERENCES {schema}.decisions,
+    supplier_id text NOT NULL,
+    invoice_number text NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_claim_per_invoice
+    ON {schema}.invoice_claims (supplier_id, upper(invoice_number));
+"""
 
 _TABLES = """
 CREATE SCHEMA IF NOT EXISTS {schema};
 -- json, not jsonb: jsonb refuses a NUL character, which a model can write.
 CREATE TABLE IF NOT EXISTS {schema}.cases (
     case_id text PRIMARY KEY,
-    status text NOT NULL CHECK (status IN ('waiting', 'outdated', 'posted', 'closed', 'rejected')),
+    status text NOT NULL CONSTRAINT cases_status_check CHECK ({status}),
     records json NOT NULL,
     pdf bytea NOT NULL
 );
@@ -39,6 +50,7 @@ CREATE TABLE IF NOT EXISTS {schema}.decisions (
     UNIQUE (case_id, amount),
     FOREIGN KEY (case_id, proposal_id) REFERENCES {schema}.proposals (case_id, proposal_id)
 );
+{claims}
 CREATE TABLE IF NOT EXISTS {schema}.postings (
     case_id text PRIMARY KEY,
     amount bigint NOT NULL CHECK (amount > 0),
@@ -72,10 +84,26 @@ CREATE OR REPLACE TRIGGER no_truncate BEFORE TRUNCATE ON {schema}.{table}
     FOR EACH STATEMENT EXECUTE FUNCTION {schema}.refuse_change();
 """
 
-CREATE = _TABLES + "".join(_TRIGGERS.replace("{table}", table) for table in _PERMANENT)
+_UPGRADE = """
+ALTER TABLE {schema}.cases DROP CONSTRAINT cases_status_check,
+    ADD CONSTRAINT cases_status_check CHECK ({status});
+{claims}
+INSERT INTO {schema}.invoice_claims (case_id, supplier_id, invoice_number)
+    SELECT case_id, supplier_id, invoice_number FROM {schema}.postings;
+"""
+
+
+def _filled(tables: str, permanent: tuple[str, ...]) -> str:
+    tables = tables.replace("{status}", _STATUS).replace("{claims}", _CLAIMS)
+    return tables + "".join(_TRIGGERS.replace("{table}", table) for table in permanent)
+
+
+CREATE = _filled(_TABLES, _PERMANENT)
+# For tables without invoice_claims. cases comes first, because a decision locks it first too.
+UPGRADE = _filled(_UPGRADE, ("invoice_claims",))
 # Not the schema, because the search index is in it.
 DROP = """
-DROP TABLE IF EXISTS {schema}.log, {schema}.postings, {schema}.decisions,
-    {schema}.proposals, {schema}.cases;
+DROP TABLE IF EXISTS {schema}.log, {schema}.postings, {schema}.invoice_claims,
+    {schema}.decisions, {schema}.proposals, {schema}.cases;
 DROP FUNCTION IF EXISTS {schema}.refuse_change();
 """

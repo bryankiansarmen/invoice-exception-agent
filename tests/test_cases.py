@@ -11,11 +11,19 @@ from builders import (
     make_records,
     make_result,
     save_case,
+    save_old_cases,
 )
 from fakes import FakeEmbedder, FakeReranker
 from psycopg.rows import dict_row
 
-from invoice_agent.cases import CaseError, CaseStore, DatabaseProblem, NotSaved, OrderChange
+from invoice_agent.cases import (
+    CaseError,
+    CaseStore,
+    DatabaseProblem,
+    NoTables,
+    NotSaved,
+    OrderChange,
+)
 from invoice_agent.result import ToolStep
 from invoice_agent.search import ClauseIndex
 
@@ -188,7 +196,7 @@ def test_a_schema_name_is_quoted(database_url):
     assert store.clear() == 1
 
 
-@pytest.mark.parametrize("table", ["proposals", "decisions", "postings", "log"])
+@pytest.mark.parametrize("table", ["proposals", "decisions", "invoice_claims", "postings", "log"])
 @pytest.mark.parametrize(
     "sql", ["UPDATE {} SET case_id = case_id", "DELETE FROM {}", "TRUNCATE {} CASCADE"]
 )
@@ -219,6 +227,10 @@ def test_clearing_removes_cases_and_keeps_the_search_index(store, database_url):
     save_case(store)
     assert store.clear() == 1
     assert len(_rows(database_url, "clauses")) == 2
+    left = "SELECT relname FROM pg_class WHERE relnamespace = 'invoice_agent'::regnamespace"
+    with psycopg.connect(database_url) as connection:
+        names = {name for (name,) in connection.execute(f"{left} AND relkind = 'r'")}
+    assert names == {"clauses"}
     store.create_tables()
     assert store.summaries() == []
 
@@ -532,6 +544,64 @@ def test_the_database_refuses_an_amount_on_a_rejection(store, database_url):
 
 def test_creating_tables_that_exist_does_not_wait_for_a_decision(store, database_url):
     save_case(store)
+    with psycopg.connect(database_url) as other:
+        other.execute("LOCK TABLE invoice_agent.decisions, invoice_agent.log IN ROW EXCLUSIVE MODE")
+        CaseStore(f"{database_url} options='-c lock_timeout=500'").create_tables()
+
+
+OLD = ("cases", "proposals", "decisions", "postings", "log")
+
+
+@pytest.fixture
+def old_store(database_url):
+    save_old_cases(database_url)
+    return CaseStore(database_url)
+
+
+@pytest.mark.parametrize("method", ["create_tables", "upgrade_tables"])
+def test_old_tables_are_upgraded_and_keep_every_row(old_store, database_url, method):
+    before = {table: _rows(database_url, table) for table in OLD}
+    getattr(old_store, method)()
+    getattr(old_store, method)()
+    assert {table: _rows(database_url, table) for table in OLD} == before
+    claim = {"case_id": "case-001", "supplier_id": "SUP-01", "invoice_number": "INV-1"}
+    assert _rows(database_url, "invoice_claims") == [claim]
+    with pytest.raises(psycopg.errors.RaiseException, match="cannot be changed"):
+        _execute(database_url, "DELETE FROM invoice_agent.invoice_claims")
+    _execute(database_url, "UPDATE invoice_agent.cases SET status = 'approved'")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _execute(database_url, "UPDATE invoice_agent.cases SET status = 'paid'")
+
+
+def test_an_upgraded_case_can_be_decided(old_store):
+    old_store.upgrade_tables()
+    assert _approve(old_store, old_store.load("case-002")) == "posted"
+    again = save_case(old_store, "case-003", number="inv-1")
+    with pytest.raises(CaseError, match="already been posted"):
+        _approve(old_store, again)
+
+
+def test_upgrading_nothing_creates_nothing(database_url):
+    CaseStore(database_url).upgrade_tables()
+    with pytest.raises(NoTables, match="No cases are saved yet"):
+        CaseStore(database_url).summaries()
+
+
+def test_old_tables_without_an_upgrade_are_named_as_old(old_store, database_url):
+    with pytest.raises(NoTables, match="older version"):
+        _approve(old_store, old_store.load("case-002"))
+    _assert_undecided(old_store, database_url, "case-002")
+
+
+def test_old_tables_can_be_upgraded_by_several_programs_at_once(old_store, database_url):
+    with ThreadPoolExecutor(4) as pool:
+        for upgraded in [pool.submit(old_store.create_tables) for _ in range(4)]:
+            upgraded.result()
+    assert len(_rows(database_url, "invoice_claims")) == 1
+
+
+def test_upgraded_tables_do_not_wait_for_a_decision(old_store, database_url):
+    old_store.upgrade_tables()
     with psycopg.connect(database_url) as other:
         other.execute("LOCK TABLE invoice_agent.decisions, invoice_agent.log IN ROW EXCLUSIVE MODE")
         CaseStore(f"{database_url} options='-c lock_timeout=500'").create_tables()

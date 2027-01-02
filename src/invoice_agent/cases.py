@@ -10,13 +10,13 @@ import psycopg
 from psycopg import sql
 
 from invoice_agent.base import Record
-from invoice_agent.case_tables import CREATE, DROP
+from invoice_agent.case_tables import CREATE, DROP, UPGRADE
 from invoice_agent.database import explain
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php
 from invoice_agent.result import Result
 
-Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
+Status = Literal["waiting", "outdated", "approved", "posted", "closed", "rejected"]
 _Action = Literal["approved", "edited", "rejected"]
 _ACTIONS = get_args(_Action)
 
@@ -139,14 +139,28 @@ class CaseStore:
         self._connect_timeout = connect_timeout
 
     def create_tables(self) -> None:
-        """Safe to repeat. Saved cases stay as they are."""
+        """Safe to repeat. Saved cases stay as they are, also those of an older version."""
+        self._prepare_tables(create=True)
+
+    def upgrade_tables(self) -> None:
+        """Only bring tables of an older version up to date. Safe to repeat."""
+        self._prepare_tables(create=False)
+
+    def _prepare_tables(self, create: bool) -> None:
         with self._connect() as connection:
             # One program at a time, because two cannot create the same schema at once.
-            name = sql.Identifier(self._schema, "cases").as_string()
-            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+            cases, claims = (
+                sql.Identifier(self._schema, table).as_string()
+                for table in ("cases", "invoice_claims")
+            )
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cases,))
             # CREATE locks tables that exist too, which can deadlock with a decision.
-            (table,) = connection.execute("SELECT to_regclass(%s)", (name,)).fetchone()
-            if table is None:
+            has_cases, has_claims = connection.execute(
+                "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL", (cases, claims)
+            ).fetchone()
+            if has_cases and not has_claims:
+                connection.execute(UPGRADE)
+            elif create and not has_cases:
                 connection.execute(CREATE)
 
     def find(self, case_id: str) -> SavedCase | None:
@@ -290,6 +304,8 @@ class CaseStore:
             )
             details = {"proposal_id": proposal_id, "amount": amount, "reason": reason}
             _add_to_log(connection, case_id, action, details, reviewer)
+            if amount:
+                _claim(connection, case_id, invoice)
             if amount is None:
                 status = "rejected"
             elif amount == 0:
@@ -351,6 +367,11 @@ class CaseStore:
             with psycopg.connect(self._url, connect_timeout=self._connect_timeout) as raw:
                 yield _Connection(raw, self._schema)
         except psycopg.errors.UndefinedTable as error:
+            if "invoice_claims" in str(error):
+                raise NoTables(
+                    "These cases were saved by an older version. Restart `invoice-agent-server`, "
+                    "or run `invoice-agent decide`."
+                ) from error
             raise NoTables("No cases are saved yet. Run `invoice-agent process` first.") from error
         except psycopg.Error as error:
             raise DatabaseProblem(explain(error)) from error
@@ -423,20 +444,26 @@ def _check_not_invoiced_before(invoice: Invoice, records: CaseRecords) -> None:
             )
 
 
-def _post(connection: _Connection, case_id: str, amount: int, invoice: Invoice) -> None:
-    try:
-        connection.execute(
-            "INSERT INTO {schema}.postings (case_id, amount, supplier_id, invoice_number) "
-            "VALUES (%s, %s, %s, %s)",
-            (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
-        )
-    except psycopg.errors.UniqueViolation as error:
-        if error.diag.constraint_name != "one_posting_per_invoice":
-            raise
+def _claim(connection: _Connection, case_id: str, invoice: Invoice) -> None:
+    """Keep the invoice number for this case, so that no other case can be paid for it."""
+    claimed = connection.execute(
+        "INSERT INTO {schema}.invoice_claims (case_id, supplier_id, invoice_number) "
+        "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+        (case_id, invoice.supplier_id, _storable(invoice.number)),
+    ).rowcount
+    if not claimed:
         raise CaseError(
             f"Invoice {invoice.number} from this supplier has already been posted for another "
             "case. Edit the amount to zero, or reject it."
-        ) from error
+        )
+
+
+def _post(connection: _Connection, case_id: str, amount: int, invoice: Invoice) -> None:
+    connection.execute(
+        "INSERT INTO {schema}.postings (case_id, amount, supplier_id, invoice_number) "
+        "VALUES (%s, %s, %s, %s)",
+        (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
+    )
 
 
 def _storable(text: str) -> str:

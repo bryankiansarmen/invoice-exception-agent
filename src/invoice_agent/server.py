@@ -158,5 +158,11 @@ def main(argv: list[str] | None = None) -> None:
         help="PostgreSQL (default: DATABASE_URL, or the one in compose.yaml)",
     )
     args = parser.parse_args(argv)
-    app = create_app(CaseStore(args.database), reviewer())
+    store = CaseStore(args.database)
+    try:
+        store.upgrade_tables()
+    except DatabaseProblem as error:
+        # The page says the same until the database runs.
+        _logger.error("%s", error)
+    app = create_app(store, reviewer())
     uvicorn.run(app, host="127.0.0.1", port=args.port)
