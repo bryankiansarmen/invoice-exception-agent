@@ -38,7 +38,7 @@ services:
     build: .
     # The same image as `app`, so `docker compose up --build` updates both.
     image: ${COMPOSE_PROJECT_NAME}-app
-    entrypoint: ["invoice-agent-server"]
+    entrypoint: ["invoice-agent-server", "--workflow"]
     network_mode: "service:page"
     environment:
       DATABASE_URL: postgresql://postgres:postgres@db:5432/postgres

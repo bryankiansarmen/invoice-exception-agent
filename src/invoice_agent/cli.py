@@ -55,7 +55,7 @@ from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.models import Answer, CaseRecords
 from invoice_agent.money import amount_from_person, format_php
 from invoice_agent.result import Result
-from invoice_agent.run import run_case, to_text
+from invoice_agent.run import CaseFiles, run_case, to_text
 from invoice_agent.scoring import score, to_checks, to_markdown
 from invoice_agent.search import ClauseIndex, Search, SearchError
 from invoice_agent.search_scoring import is_long, score_search
@@ -73,6 +73,7 @@ from invoice_agent.storage import (
 from invoice_agent.tools import build_server, search_clauses
 from invoice_agent.tracing import phoenix_exporter, start_tracing
 from invoice_agent.views import log_line, outcome
+from invoice_agent.workflow import CaseWorkflow
 
 _ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _MODEL = "gemini-3.5-flash-lite"
@@ -264,6 +265,10 @@ def _parser() -> argparse.ArgumentParser:
     _add_database(decide)
     decide.set_defaults(run=_decide)
 
+    resume = commands.add_parser("resume", help="post what was approved before the program stopped")
+    _add_database(resume)
+    resume.set_defaults(run=_resume)
+
     clear_cases = commands.add_parser(
         "clear-cases", help="delete the saved cases, decisions, postings and log"
     )
@@ -454,7 +459,7 @@ def _process(args: argparse.Namespace) -> None:
     if not case_ids:
         case_ids = [answer.case_id for answer in load_answers(args.data) if answer.split == "dev"]
     key = _gemini_key()
-    store = CaseStore(args.database)
+    store = CaseWorkflow(args.database)
     store.create_tables()
     # Everything is read and checked before the first request, so that none is wasted.
     files = {}
@@ -464,6 +469,8 @@ def _process(args: argparse.Namespace) -> None:
             files[case_id] = load_case_files(args.data, case_id)
         elif saved.needs_processing:
             files[case_id] = saved.records, saved.pdf
+        else:
+            store.catch_up(case_id)
     searches = {}
     if args.method == "agent" and files:
         index = _clause_index(args)
@@ -477,8 +484,8 @@ def _process(args: argparse.Namespace) -> None:
     with _tracing():
         for done, (case_id, (records, pdf)) in enumerate(files.items(), start=skipped):
             try:
-                result = run_case(case_id, records, pdf, model, searches.get(case_id))
-                store.save_proposal(records, pdf, result, args.method, args.model)
+                case_files = CaseFiles(records, pdf, model, searches.get(case_id))
+                result = store.propose(case_id, case_files, args.method, args.model)
             except (ModelError, SearchError, CaseError) as error:
                 raise CommandError(
                     f"Stopped at {case_id}, after {done} of {len(case_ids)} cases. {error}\n"
@@ -558,21 +565,38 @@ def _case_lines(saved: SavedCase) -> list[str]:
 def _decide(args: argparse.Namespace) -> None:
     case_id, proposal_id = args.case_id, args.proposal
     name = reviewer()
-    store = CaseStore(args.database)
+    if args.approve and args.reason:
+        raise CommandError("An approval does not save a reason. Leave out --reason.")
+    amount = None if args.edit is None else _amount(args.edit)
+    store = CaseWorkflow(args.database)
     store.upgrade_tables()
-    if args.approve:
-        if args.reason:
-            raise CommandError("An approval does not save a reason. Leave out --reason.")
-        status = store.approve(case_id, proposal_id, name)
-    elif args.reject:
-        status = store.reject(case_id, proposal_id, name, args.reason)
-    else:
-        amount = _amount(args.edit)
-        status = store.edit(case_id, proposal_id, name, amount, args.reason)
+    with _tracing():
+        if args.approve:
+            status = store.approve(case_id, proposal_id, name)
+        elif args.reject:
+            status = store.reject(case_id, proposal_id, name, args.reason)
+        else:
+            status = store.edit(case_id, proposal_id, name, amount, args.reason)
     text = outcome(status, store.load(case_id))
-    if status == "outdated":
+    if status in ("outdated", "approved"):
         raise CommandError(text)
     print(text)
+
+
+def _resume(args: argparse.Namespace) -> None:
+    store = CaseWorkflow(args.database)
+    store.upgrade_tables()
+    with _tracing():
+        moved = store.resume()
+    for case_id, status in moved:
+        if status == "approved":
+            print(f"{case_id}: approved, not posted yet")
+        else:
+            print(outcome(status, store.load(case_id)))
+    if not moved:
+        print("Nothing to resume.")
+    if any(status == "approved" for _, status in moved):
+        raise CommandError("Not every case is posted. Run `invoice-agent resume` again.")
 
 
 def _amount(text: str) -> int:
@@ -583,7 +607,7 @@ def _amount(text: str) -> int:
 
 
 def _clear_cases(args: argparse.Namespace) -> None:
-    store = CaseStore(args.database)
+    store = CaseWorkflow(args.database)
     if not args.yes:
         raise CommandError(
             f"This would delete {_count(len(store.summaries()))}, with all decisions, postings "

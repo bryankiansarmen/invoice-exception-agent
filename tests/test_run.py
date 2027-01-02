@@ -2,6 +2,9 @@ import json
 
 import pytest
 from fakes import FakeModel, call, printed, says, word_search
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import START, StateGraph
+from test_tracing import _traced
 
 from invoice_agent.generator import generate
 from invoice_agent.llm import ModelError
@@ -10,7 +13,14 @@ from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
 from invoice_agent.prompts import MAX_MODEL_CALLS
 from invoice_agent.result import Result
-from invoice_agent.run import run_case, to_text
+from invoice_agent.run import (
+    CaseFiles,
+    ProposalState,
+    case_span,
+    proposal_graph,
+    run_case,
+    to_text,
+)
 
 CASES = [(c, a) for c, a in generate(7) if a.split == "dev"]
 NO_CLAUSE = call("submit_finding", clause_id=None, reason="None fits.")
@@ -204,3 +214,63 @@ def test_a_result_without_steps_can_be_read():
     saved = result.model_dump(mode="json")
     del saved["steps"]
     assert Result.model_validate_json(json.dumps(saved)).steps == ()
+
+
+THREAD = {"configurable": {"thread_id": "case-001"}}
+
+
+def _outer():
+    """A graph with checkpoints that has the graph of a case as its only node."""
+    graph = StateGraph(ProposalState, context_schema=CaseFiles)
+    graph.add_node("propose", proposal_graph())
+    graph.add_edge(START, "propose")
+    return graph.compile(checkpointer=InMemorySaver())
+
+
+def _files(case, *replies):
+    pdf = render_invoice(case.invoice, case.layout)
+    return CaseFiles(case.records, pdf, FakeModel(replies), word_search(case.records))
+
+
+def _searched(case):
+    return says(printed(case.invoice)), call("search_contract", query="price"), NO_CLAUSE
+
+
+def test_the_graph_works_inside_a_graph_with_checkpoints():
+    case, _ = _find("no_clause")
+    start, files = {"case_id": case.case_id}, _files(case, *_searched(case))
+    state = _outer().invoke(start, THREAD, context=files, durability="sync")
+    expected, _ = _run(case, *_searched(case))
+    assert Result.model_validate_json(state["result"]) == expected
+    assert expected.status == "proposed" and len(expected.steps) == 1
+
+
+def test_a_stopped_case_continues_at_the_investigation():
+    case, _ = _find("no_clause")
+    outer, start = _outer(), {"case_id": case.case_id}
+    first = _files(case, says(printed(case.invoice)), ModelError("The model is busy."))
+    with pytest.raises(ModelError, match="busy"):
+        outer.invoke(start, THREAD, context=first, durability="sync")
+    second = _files(case, NO_CLAUSE)
+    state = outer.invoke(None, THREAD, context=second, durability="sync")
+    result = Result.model_validate_json(state["result"])
+    assert result.status == "proposed" and len(second.model.requests) == 1
+    assert (result.model_calls, result.input_tokens) == (2, 200)
+
+
+def test_spans_keep_their_parents_inside_another_graph():
+    case, _ = _find("no_clause")
+
+    def inside():
+        files = _files(case, *_searched(case))
+        with case_span(case.case_id, "agent"):
+            _outer().invoke({"case_id": case.case_id}, THREAD, context=files, durability="sync")
+
+    _, spans = _traced(lambda: (_run(case, *_searched(case)), inside()))
+    names = {span.context.span_id: span.name for span in spans}
+    traces = {}
+    for span in spans:
+        parent = names[span.parent.span_id] if span.parent else None
+        traces.setdefault(span.context.trace_id, []).append((span.name, parent))
+    alone, in_a_graph = traces.values()
+    assert in_a_graph == alone and len(alone) == 5

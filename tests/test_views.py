@@ -195,7 +195,8 @@ def test_an_approved_case_is_done_but_not_posted():
     saved = _saved("approved", log=[_entry("edited", proposal_id=1, amount=5_000, reason="Ok.")])
     view = case_view(saved)
     assert (view.row.tab, view.row.status, view.actions) == ("done", "approved", ())
-    assert outcome("approved", saved) == "case-001: approved PHP 50.00, not posted yet"
+    expected = "Approved, but not posted yet. Run `invoice-agent resume`."
+    assert outcome("approved", saved) == expected
 
 
 def test_outcomes():

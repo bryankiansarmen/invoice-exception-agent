@@ -220,7 +220,7 @@ def outcome(status: Status, saved: SavedCase) -> str:
     if status == "posted":
         return f"{case_id}: posted {_amount(saved.summary.amount)}"
     if status == "approved":
-        return f"{case_id}: approved {_amount(saved.summary.amount)}, not posted yet"
+        return "Approved, but not posted yet. Run `invoice-agent resume`."
     return f"{case_id}: {status}, nothing was posted"
 
 

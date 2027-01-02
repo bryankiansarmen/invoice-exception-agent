@@ -853,3 +853,10 @@ def test_another_proposal_is_not_posted(store, decide, step):
 def test_an_unknown_case_is_not_posted(store):
     with pytest.raises(NotSaved, match="case-999"):
         store.post_approved("case-999", 1)
+
+
+def test_saving_returns_the_number_of_the_proposal(store):
+    assert store.count_proposals("case-001") == 0
+    number = store.save_proposal(make_records(), PDF, make_result(), "prompt", "fake")
+    assert number == store.load("case-001").proposal.proposal_id
+    assert (store.count_proposals("case-001"), store.count_proposals("case-002")) == (1, 0)
