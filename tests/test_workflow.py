@@ -1,7 +1,10 @@
 import json
+import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
+from pathlib import Path
 
 import psycopg
 import pytest
@@ -455,3 +458,44 @@ def test_clearing_forgets_the_threads_too(workflow, database_url):
         assert left.fetchone() == (0,)
     with pytest.raises(DatabaseProblem, match="docker compose up"):
         CaseWorkflow(OFF).clear()
+
+
+def _program(url, step):
+    command = [sys.executable, str(Path(__file__).with_name("workflow_process.py")), url, step]
+    return subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+
+
+def _run_until_ready_then_kill(url, stop):
+    with _program(url, stop) as program:
+        try:
+            assert program.stdout.readline() == "READY\n"
+        finally:
+            program.kill()
+        # It ends when the program is really gone. On Windows, `kill` can return before that.
+        assert program.stdout.read() == ""
+
+
+def _finish(url):
+    with _program(url, "finish") as program:
+        assert program.wait(60) == 0
+
+
+@pytest.mark.parametrize(
+    "stop, status, step",
+    [
+        ("after save", "waiting", "save"),
+        ("waiting", "waiting", "wait"),
+        ("after decision", "approved", "wait"),
+        ("after posting", "posted", "post"),
+    ],
+)
+def test_a_killed_program_leaves_one_posting(database_url, stop, status, step):
+    _run_until_ready_then_kill(database_url, stop)
+    workflow = CaseWorkflow(database_url)
+    assert workflow.load("case-001").status == status
+    assert _state(workflow, "case-001/1").next == (step,)
+    _finish(database_url)
+    assert workflow.load("case-001").status == "posted"
+    assert _state(workflow, "case-001/1").next == ()
+    assert _count_postings(database_url) == 1 and _proposals(database_url) == 1
+    assert _events(workflow) == ["proposed", "approved", "posted"]

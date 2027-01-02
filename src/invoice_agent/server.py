@@ -157,8 +157,21 @@ def main(argv: list[str] | None = None) -> None:
         default=database_url(),
         help="PostgreSQL (default: DATABASE_URL, or the one in compose.yaml)",
     )
+    parser.add_argument(
+        "--workflow",
+        action="store_true",
+        help='continue the workflow that `invoice-agent process` started (needs the "agent" extra)',
+    )
     args = parser.parse_args(argv)
-    store = CaseStore(args.database)
+    store_type = CaseStore
+    if args.workflow:
+        # Only here, so that the server starts without the agent's packages.
+        try:
+            from invoice_agent.workflow import CaseWorkflow
+        except ImportError:
+            parser.error('--workflow needs more packages. Run `pip install -e ".[agent]"` first.')
+        store_type = CaseWorkflow
+    store = store_type(args.database)
     try:
         store.upgrade_tables()
     except DatabaseProblem as error:

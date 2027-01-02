@@ -5,9 +5,10 @@ import pytest
 from builders import OFF, PDF, change_records, make_records, save_case, save_old_cases
 from fastapi.testclient import TestClient
 
-from invoice_agent.cases import CaseStore
+from invoice_agent.cases import CaseError, CaseStore
 from invoice_agent.server import create_app, main
 from invoice_agent.views import case_row, case_view
+from invoice_agent.workflow import CaseWorkflow
 
 
 @pytest.fixture
@@ -172,8 +173,8 @@ def started(monkeypatch):
     apps = []
     monkeypatch.setattr("uvicorn.run", lambda app, **options: apps.append(app))
 
-    def start(url):
-        main(["--database", url])
+    def start(url, *options):
+        main(["--database", url, *options])
         return TestClient(apps[-1], base_url="http://127.0.0.1")
 
     return start
@@ -188,3 +189,37 @@ def test_cases_from_the_version_before_can_be_decided(started, database_url):
 def test_the_server_starts_while_the_database_is_off(started):
     response = started(OFF).get("/api/cases")
     assert response.status_code == 503 and "docker compose up -d db" in response.json()["detail"]
+
+
+def test_the_server_can_use_the_workflow(started, store, database_url, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    save_case(store)
+    client = started(database_url, "--workflow")
+    response = _post(client, "approve", proposal_id=1)
+    assert (response.status_code, response.json()["status"]) == (200, "posted")
+    with CaseWorkflow(database_url)._graph() as graph:
+        state = graph.get_state({"configurable": {"thread_id": "case-001/1"}})
+    assert state.values["proposal_id"] == 1 and state.next == ()
+
+
+def test_an_approval_that_is_not_posted_yet_is_no_error(started, store, database_url, monkeypatch):
+    def stop(self, state):
+        raise CaseError("No connection.")
+
+    monkeypatch.setattr(CaseWorkflow, "_post", stop)
+    save_case(store)
+    response = _post(started(database_url, "--workflow"), "approve", proposal_id=1)
+    assert response.status_code == 200
+    assert response.json() == {
+        "status": "approved",
+        "message": "Approved, but not posted yet. Run `invoice-agent resume`.",
+    }
+
+
+def test_the_workflow_needs_the_agents_packages(started, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "invoice_agent.workflow", None)
+    with pytest.raises(SystemExit) as stopped:
+        started(OFF, "--workflow")
+    assert stopped.value.code == 2
+    expected = '--workflow needs more packages. Run `pip install -e ".[agent]"` first.'
+    assert expected in capsys.readouterr().err
