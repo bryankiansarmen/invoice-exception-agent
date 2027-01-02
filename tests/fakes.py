@@ -232,15 +232,21 @@ class PromptModel(AttackedModel):
 
 
 class UnreadableModel:
-    """Answers like `model`, until a request about the invoice or the contract comes."""
+    """Answers like `model`, but not to requests about the invoice, or those about the contract.
 
-    def __init__(self, model: Model, about: str):
+    With `times`, only the first ones get no answer that can be read.
+    """
+
+    def __init__(self, model: Model, about: str, times: int | None = None):
         self.name = model.name
         self._model = model
         self._about = about
+        self._left = times
 
     def generate(self, request: Request) -> Reply:
-        if self._about == ("contract" if request.messages[0].pdf is None else "invoice"):
+        about = "contract" if request.messages[0].pdf is None else "invoice"
+        if self._about == about and self._left != 0:
+            self._left = None if self._left is None else self._left - 1
             used = Reply(message=Message(role="model"), input_tokens=100, output_tokens=10)
             raise UnreadableReply(used)
         return self._model.generate(request)

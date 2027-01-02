@@ -69,7 +69,7 @@ class Reply(_Saved):
 
 
 class UnreadableReply(ModelError):
-    """The model answered, but with text that cannot be saved or sent back. A person has to look.
+    """The model answered, but with text that cannot be saved or sent back.
 
     `reply` has no message, only what the call used.
     """

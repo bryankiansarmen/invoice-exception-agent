@@ -11,7 +11,7 @@ from pypdf.errors import PyPdfError
 
 from invoice_agent import prompts
 from invoice_agent.base import Record
-from invoice_agent.llm import Message, Model, Reply, Request, UnreadableReply
+from invoice_agent.llm import Message, Model, Reply, Request
 from invoice_agent.models import CaseRecords, Charge, Invoice, InvoiceLine
 from invoice_agent.money import format_php, parse_php
 
@@ -57,15 +57,14 @@ class _Printed(Record):
 
 def extract_invoice(pdf: bytes, records: CaseRecords, model: Model) -> tuple[Invoice, Reply]:
     text = _text(pdf)
-    request = Request(
-        system=prompts.EXTRACT_INVOICE,
-        messages=(Message(role="user", text="Copy this invoice.", pdf=pdf),),
-        output_schema=_Printed.model_json_schema(),
+    # An `UnreadableReply` is no ExtractionError: nothing is wrong with the invoice.
+    reply = model.generate(
+        Request(
+            system=prompts.EXTRACT_INVOICE,
+            messages=(Message(role="user", text="Copy this invoice.", pdf=pdf),),
+            output_schema=_Printed.model_json_schema(),
+        )
     )
-    try:
-        reply = model.generate(request)
-    except UnreadableReply as error:
-        raise ExtractionError(str(error), error.reply) from error
     try:
         invoice = _to_invoice(_Printed.model_validate_json(reply.message.text), records)
         _check_against_text(invoice, text)

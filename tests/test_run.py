@@ -66,11 +66,11 @@ UNREADABLE = UnreadableReply(
 )
 
 
-def test_an_unreadable_reply_about_the_invoice_needs_a_person():
+def test_an_unreadable_reply_about_the_invoice_gives_no_result():
+    """A person could only reject the case, although the invoice may be fine."""
     case, _ = _find("plain")
-    result, _ = _run(case, UNREADABLE)
-    assert result.status == "needs_person" and "cannot be read" in result.reason
-    assert (result.model_calls, result.input_tokens, result.output_tokens) == (1, 100, 10)
+    with pytest.raises(UnreadableReply, match="cannot be read"):
+        _run(case, UNREADABLE)
 
 
 def test_an_unreadable_reply_of_the_agent_needs_a_person():

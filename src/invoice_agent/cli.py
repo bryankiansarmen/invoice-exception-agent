@@ -51,7 +51,7 @@ from invoice_agent.langfuse_client import (
     sync_prompts,
     trace_exporter,
 )
-from invoice_agent.llm import ModelError, PacedModel, SavedReplies
+from invoice_agent.llm import ModelError, PacedModel, SavedReplies, UnreadableReply
 from invoice_agent.local_models import LocalEmbedder, LocalReranker
 from invoice_agent.models import Answer, CaseRecords
 from invoice_agent.money import amount_from_person, format_php
@@ -76,6 +76,7 @@ from invoice_agent.tracing import phoenix_exporter, start_tracing
 from invoice_agent.views import log_line, outcome
 from invoice_agent.workflow import CaseWorkflow
 
+_ASK_AGAIN = "Run the same command again to ask the model again."
 _ENDPOINT = "OTEL_EXPORTER_OTLP_ENDPOINT"
 _MODEL = "gemini-3.5-flash-lite"
 _FINDINGS = TypeAdapter(list[ReasonFinding])
@@ -354,14 +355,17 @@ def _run(args: argparse.Namespace) -> None:
     model = SavedReplies(GeminiModel(args.model, key), args.replies)
     started = []
     with _tracing() as scores:
-        result = run_case(
-            args.case_id,
-            records,
-            pdf,
-            model,
-            search,
-            lambda trace_id: started.append((trace_id, datetime.now(UTC))),
-        )
+        try:
+            result = run_case(
+                args.case_id,
+                records,
+                pdf,
+                model,
+                search,
+                lambda trace_id: started.append((trace_id, datetime.now(UTC))),
+            )
+        except UnreadableReply as error:
+            raise CommandError(f"{error} {_ASK_AGAIN}") from error
         # A result can quote the model, and a Windows console cannot show every character.
         sys.stdout.reconfigure(errors="replace")
         print(to_text(result), flush=True)
@@ -482,19 +486,36 @@ def _process(args: argparse.Namespace) -> None:
     # The pace is inside, so that a saved reply does not wait.
     model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
     skipped = len(case_ids) - len(files)
+    unread = []
     with _tracing():
         for done, (case_id, (records, pdf)) in enumerate(files.items(), start=skipped):
             try:
                 case_files = CaseFiles(records, pdf, model, searches.get(case_id))
                 result = store.propose(case_id, case_files, args.method, args.model)
+            except UnreadableReply:
+                # The reply about the invoice. Without the invoice, a person could only reject it.
+                unread.append(case_id)
+                continue
             except (ModelError, SearchError, CaseError) as error:
+                saved = done - len(unread)
                 raise CommandError(
-                    f"Stopped at {case_id}, after {done} of {len(case_ids)} cases. {error}\n"
-                    "Saved cases are kept. Run the same command again to continue."
+                    f"Stopped at {case_id}, after {saved} of {len(case_ids)} cases. {error}\n"
+                    + (f"{_no_proposal(unread)}\n" if unread else "")
+                    + "Saved cases are kept. Run the same command again to continue."
                 ) from error
             print(f"{case_id}: {_outcome(result)}", flush=True)
     print(
-        f"Saved {_count(len(files))}. {skipped} {'was' if skipped == 1 else 'were'} already saved."
+        f"Saved {_count(len(files) - len(unread))}. "
+        f"{skipped} {'was' if skipped == 1 else 'were'} already saved."
+    )
+    if unread:
+        raise CommandError(f"{_no_proposal(unread)}\n{_ASK_AGAIN}")
+
+
+def _no_proposal(unread: list[str]) -> str:
+    return (
+        "The model's reply about the invoice cannot be read, so there is no new proposal for: "
+        f"{', '.join(unread)}."
     )
 
 

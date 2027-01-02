@@ -599,6 +599,7 @@ The model works only before the waiting step. If the program stops:
 | Stopped | What to do | What happens |
 | --- | --- | --- |
 | While the model works | Run `process` again | It continues at the step that stopped. Finished steps are not repeated |
+| A reply about the invoice cannot be read | Run `process` again | That case has no new proposal. The others are not affected. The model is asked again |
 | After the proposal is saved | Run `process` again, or just decide | There is still one proposal |
 | While the case waits | Nothing | The case keeps waiting, and can be decided after a restart |
 | After the decision, before the posting | Run `invoice-agent resume` | The case is posted |
@@ -750,8 +751,9 @@ needs the database, the index and the key.
 
 - It sends about 400 to 480 requests. The free limit was 500 a day when this was written, so check yours
   in Google AI Studio.
-- If it stops, for example at the daily limit, run the same command again. It continues from the saved
-  replies.
+- If it stops, for example at the daily limit or at a reply that cannot be read, run the same command again. It
+  continues from the saved replies. A reply that cannot be read is asked for again, and does not count in the
+  results.
 - `invoice-agent score --held-back` scores the 40 held-back cases, with about 200 to 240 requests. It can
   be done only once: the command refuses to run if the result already exists.
 
