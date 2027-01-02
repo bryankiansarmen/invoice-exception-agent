@@ -557,26 +557,60 @@ does one case.
 To decide on the page instead, start the server with the Python environment active:
 
 ```
-invoice-agent-server
+invoice-agent-server --workflow
 ```
+
+`--workflow` continues the [workflow](#stopping-and-continuing) that `process` started, as the server in Docker
+does. Without it, the server posts directly.
 
 If the page also runs in Docker, stop it first with `docker compose stop page server`, because both use
 port 3000.
 
-If you installed this project before the server was added, run `pip install -e ".[dev]"` once more first.
+If you installed this project before `--workflow` was added, run `pip install -e ".[dev]"` once more first.
 Then follow the README of [invoice-review-web](https://github.com/bryankiansarmen/invoice-review-web) to start the page.
 
-Deciding and posting are two steps, although `decide` and the page still do both at once:
+Deciding and posting are two steps, although `decide` and the page normally do both at once:
 
 - The decision also reserves the invoice number. No other case from that supplier can then be approved with the
   same number, even if nothing is posted yet.
-- Posting can happen later. Until then, the case shows as approved, not posted yet. Posting it again changes
-  nothing.
+- If the program stops between the two, the case shows as approved, not posted yet. `invoice-agent resume`
+  posts it. Posting it again changes nothing.
 - `src/invoice_agent/actions.py` has an MCP tool for the second step. It takes a case and a proposal number, but
-  no amount: it posts what the person approved. No command starts it yet, and the agent cannot see or call it.
+  no amount: it posts what the person approved. The workflow calls it, and the agent cannot see or call it.
 
-`invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings and the log. Do this after
-generating a dataset with another seed, because `process` would otherwise skip the old cases.
+`invoice-agent clear-cases --yes` deletes all saved cases, decisions, postings, workflow checkpoints and the log.
+Do this after generating a dataset with another seed, because `process` would otherwise skip the old cases.
+
+### Stopping and continuing
+
+`process`, `decide` and the page move each case through one LangGraph workflow, which saves a checkpoint after
+every step:
+
+```
+start -> extract -> match -> investigate -> save -> wait -> check decision -> post -> end
+                      |                      ^       ^            |
+                      +-- clean or stopped --+       |            +-- closed, rejected, outdated -> end
+start, for a case that is already saved -------------+
+```
+
+The model works only before the waiting step. If the program stops:
+
+| Stopped | What to do | What happens |
+| --- | --- | --- |
+| While the model works | Run `process` again | It continues at the step that stopped. Finished steps are not repeated |
+| After the proposal is saved | Run `process` again, or just decide | There is still one proposal |
+| While the case waits | Nothing | The case keeps waiting, and can be decided after a restart |
+| After the decision, before the posting | Run `invoice-agent resume` | The case is posted |
+| After the posting | Nothing, or `resume` | `resume` only ends the workflow. Nothing is posted twice |
+
+- The tests kill a real program at each of the last four points, and find exactly one posting each time.
+- The case tables stay in charge, and the workflow only orders the steps. A decision is saved in the tables
+  first. If a checkpoint is missing or cannot be read, the workflow starts again at the waiting step.
+- Checkpoints are in the same database, in a schema named `workflow`. They contain the invoice fields and the
+  result, but not the PDF or the records.
+- This costs more code and one more package for the same results. The case tables alone already prevented a
+  second posting. What the workflow adds is continuing at the step that stopped.
+- The public demo does not use the workflow.
 
 ### Hosting the demo
 
@@ -641,6 +675,8 @@ invoice-agent score --trace                  # sends both methods on the 80 deve
 This run used saved model replies, so its model calls took 0.00 seconds.
 
 - While the three variables are set, every `run` and `process` sends its traces. `process` sends no scores.
+  `decide` and `resume` send the posting as a trace of its own, in the same session as the case. The server
+  sends nothing.
   `score` sends nothing without `--trace`.
 - Held-back cases are never sent: `score` refuses `--trace` together with `--held-back`.
 - Each trace has up to three scores: `amount_correct`, `sent_to_person`, and `clause_correct` if the case has
@@ -750,10 +786,10 @@ the agent again, so if a case or an attack changes, it asks you to run `score` o
 `rescore` takes `--data`, `--out` (default `results`), `--replies` (default `replies`) and `--cache` (default `.replies/score`).
 `check` takes `--data`, `--results`, `--replies`, `--main` (the `results` folder of `main`) and `--summary` (a file to add the summary to).
 `process` takes case IDs, `--data`, `--model`, `--replies` (default `.replies/score`) and `--method` (default `prompt`).
-`cases` and `change-order` take a case ID, which `cases` can leave out. `clear-cases` takes `--yes`.
+`cases` and `change-order` take a case ID, which `cases` can leave out. `clear-cases` takes `--yes`. `resume` has no options of its own.
 `decide` takes a case ID, `--proposal`, one of `--approve`, `--edit` and `--reject`, and `--reason`.
 `sync-prompts` takes no options.
 `index` and `search-score` take `--data`, and `search-score` also takes `--out`.
-`invoice-agent-server` takes `--port` (default 8000). If you change it, the page needs the new address in `INVOICE_API_URL`.
+`invoice-agent-server` takes `--workflow` and `--port` (default 8000). If you change it, the page needs the new address in `INVOICE_API_URL`.
 Every command that uses the database, and `invoice-agent-server`, takes `--database`, or reads the address from `DATABASE_URL`.
 Set `INVOICE_AGENT_REVIEWER` to the name that the log shows for a decision (default `reviewer`).
