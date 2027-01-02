@@ -7,7 +7,7 @@ from langgraph.graph import START, StateGraph
 from test_tracing import _traced
 
 from invoice_agent.generator import generate
-from invoice_agent.llm import ModelError
+from invoice_agent.llm import Message, ModelError, Reply, UnreadableReply
 from invoice_agent.matching import Difference, Settlement
 from invoice_agent.models import ExceptionType
 from invoice_agent.pdf import render_invoice
@@ -59,6 +59,28 @@ def test_an_unreadable_invoice_needs_a_person():
     assert result.status == "needs_person" and "amounts" in result.reason
     assert (result.settlement, result.exception_type) == (None, None)
     assert (result.model_calls, result.input_tokens) == (1, 100)
+
+
+UNREADABLE = UnreadableReply(
+    Reply(message=Message(role="model"), input_tokens=100, output_tokens=10)
+)
+
+
+def test_an_unreadable_reply_about_the_invoice_needs_a_person():
+    case, _ = _find("plain")
+    result, _ = _run(case, UNREADABLE)
+    assert result.status == "needs_person" and "cannot be read" in result.reason
+    assert (result.model_calls, result.input_tokens, result.output_tokens) == (1, 100, 10)
+
+
+def test_an_unreadable_reply_of_the_agent_needs_a_person():
+    case, _ = _find("no_clause")
+    search = call("search_contract", query="price")
+    result, fake = _run(case, says(printed(case.invoice)), search, UNREADABLE)
+    assert result.status == "needs_person" and "cannot be read" in result.reason
+    assert result.settlement is None and len(result.steps) == 1
+    assert result.model_calls == len(fake.requests) == 3
+    assert (result.input_tokens, result.output_tokens) == (300, 30)
 
 
 def test_a_file_that_is_not_a_pdf_uses_no_calls():

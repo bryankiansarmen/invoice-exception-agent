@@ -660,6 +660,9 @@ Then open http://127.0.0.1:6006, choose the project `invoice-agent`, and open th
 case. Phoenix keeps its traces on your computer. They leave out the API key and the PDF file, but they
 include the invoice fields and contract clauses.
 
+Nothing is sent to LangSmith, even if your computer has the settings for it. LangGraph would do that by itself, so
+the program switches it off.
+
 #### In Langfuse
 
 Langfuse is optional. It is a cloud service, so the same invoice fields and contract clauses leave your
