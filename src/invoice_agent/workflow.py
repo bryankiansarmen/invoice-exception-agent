@@ -167,7 +167,11 @@ class CaseWorkflow(CaseStore):
             saved = self.load(case_id)
             if usable and not state.next and saved.status != "approved":
                 return  # Another program was faster.
-            if usable and state.next in (("check_decision",), ("post",)):
+            # An old thread can stand at `post` although this case was never approved.
+            steps = [("check_decision",)]
+            if saved.status in ("approved", "posted"):
+                steps.append(("post",))
+            if usable and state.next in steps:
                 graph.invoke(None, config, durability="sync")
                 return
             if not usable or state.next != ("wait",):

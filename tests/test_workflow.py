@@ -455,6 +455,37 @@ def test_resume_continues_at_the_step_that_stopped(workflow, monkeypatch, stoppe
     assert workflow.resume() == [("case-001", "posted")]
 
 
+def test_resume_ends_an_old_posting_step_of_a_rejected_case(workflow, database_url, monkeypatch):
+    """The cases were made again without the workflow, and the proposal got the same number."""
+    number = _proposed(workflow)
+
+    def stop(self, state):
+        raise psycopg.OperationalError("gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CaseWorkflow, "_post", stop)
+        assert workflow.approve("case-001", number, "Ana") == "approved"
+    _forget_cases(database_url)
+    assert _saved_without_a_workflow(workflow, monkeypatch, database_url) == number
+    CaseStore(database_url).reject("case-001", number, "Ana", "Not ours.")
+    assert _state(workflow, "case-001/1").next == ("post",)
+    assert workflow.resume() == [("case-001", "rejected")]
+    assert workflow.resume() == []
+    assert _count_postings(database_url) == 0
+
+
+def test_approved_cases_can_be_posted_after_the_schema_was_deleted(workflow, database_url):
+    """As the README says, for checkpoint tables that are damaged."""
+    _approved(workflow)
+    with psycopg.connect(database_url) as db:
+        db.execute("DROP TABLE workflow.checkpoint_blobs")
+    assert workflow.resume() == [("case-001", "approved")]
+    with psycopg.connect(database_url) as db:
+        db.execute("DROP SCHEMA workflow CASCADE")
+    assert workflow.resume() == [("case-001", "posted")]
+    assert _count_postings(database_url) == 1
+
+
 def test_resume_leaves_a_waiting_case_alone(workflow):
     _proposed(workflow)
     assert workflow.resume() == []

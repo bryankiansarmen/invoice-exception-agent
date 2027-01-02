@@ -606,6 +606,14 @@ The model works only before the waiting step. If the program stops:
 - The tests kill a real program at each of the last four points, and find exactly one posting each time.
 - The case tables stay in charge, and the workflow only orders the steps. A decision is saved in the tables
   first. If a checkpoint is missing or cannot be read, the workflow starts again at the waiting step.
+- If some of the checkpoint tables are missing, approved cases stay unposted, also after `resume`. Delete all
+  of the checkpoints, then run `invoice-agent resume`. The cases and decisions are kept. Only a case that was not
+  saved yet starts from the beginning:
+
+  ```
+  docker compose exec db psql -U postgres -c "DROP SCHEMA workflow CASCADE"
+  ```
+
 - Checkpoints are in the same database, in a schema named `workflow`. They contain the invoice fields and the
   result, but not the PDF or the records.
 - This costs more code and one more package for the same results. The case tables alone already prevented a
