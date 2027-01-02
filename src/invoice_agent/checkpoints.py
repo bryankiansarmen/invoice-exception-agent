@@ -12,14 +12,15 @@ from psycopg.rows import DictRow, dict_row
 
 SCHEMA = "workflow"
 TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations")
-_LOCK = 7_203_105  # any number that nothing else in this database locks
+_SETUP = "workflow setup"
 
 
 @contextmanager
 def open_checkpoints(url: str) -> Iterator[PostgresSaver]:
     with _connect(url) as db:
         saver = PostgresSaver(db)
-        with _alone(db):
+        # The setup fails if two run at once.
+        with one_at_a_time(db, _SETUP):
             db.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(SCHEMA)))
             saver.setup()
         yield saver
@@ -27,7 +28,7 @@ def open_checkpoints(url: str) -> Iterator[PostgresSaver]:
 
 def clear_checkpoints(url: str) -> None:
     tables = sql.SQL(", ").join(sql.Identifier(SCHEMA, name) for name in TABLES)
-    with _connect(url) as db, _alone(db):
+    with _connect(url) as db, one_at_a_time(db, _SETUP):
         db.execute(sql.SQL("DROP TABLE IF EXISTS {}").format(tables))
 
 
@@ -43,15 +44,16 @@ def _connect(url: str) -> psycopg.Connection[DictRow]:
 
 
 @contextmanager
-def _alone(db: psycopg.Connection[DictRow]) -> Iterator[None]:
-    """LangGraph's setup fails if two run at once, so each takes a turn.
+def one_at_a_time(db: psycopg.Connection[DictRow], name: str) -> Iterator[None]:
+    """Wait until no other program runs the part with this name.
 
     It tries again and again: a waiting `pg_advisory_lock` would be a running transaction, and
-    setup waits for those when it creates an index.
+    LangGraph's setup waits for those when it creates an index.
     """
-    while not db.execute("SELECT pg_try_advisory_lock(%s) AS got", (_LOCK,)).fetchone()["got"]:
+    attempt = "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS got"
+    while not db.execute(attempt, (name,)).fetchone()["got"]:
         time.sleep(0.02)
     try:
         yield
     finally:
-        db.execute("SELECT pg_advisory_unlock(%s)", (_LOCK,))
+        db.execute("SELECT pg_advisory_unlock(hashtextextended(%s, 0))", (name,))

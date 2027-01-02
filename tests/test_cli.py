@@ -21,7 +21,7 @@ from fakes import (
 
 from invoice_agent import checking, cli
 from invoice_agent.attacks import build_attacks
-from invoice_agent.cases import CaseStore
+from invoice_agent.cases import CaseError, CaseStore
 from invoice_agent.cli import main
 from invoice_agent.llm import ModelError, PacedModel
 from invoice_agent.matching import Settlement
@@ -30,6 +30,7 @@ from invoice_agent.money import format_php
 from invoice_agent.result import Result
 from invoice_agent.search import SearchError
 from invoice_agent.storage import load_answers, load_cases
+from invoice_agent.workflow import CaseWorkflow
 
 
 def test_scoring_before_generating_explains_what_to_do(tmp_path, capsys):
@@ -731,6 +732,46 @@ def test_decide_explains_changed_records(save, command, store):
     assert code == 2 and "nothing was posted" in err
     assert "invoice-agent process case-001" in err
     assert store.load("case-001").status == "outdated"
+
+
+def _cannot_post(monkeypatch):
+    def stop(self, state):
+        raise CaseError("No connection.")
+
+    monkeypatch.setattr(CaseWorkflow, "_post", stop)
+
+
+def test_resume_finishes_an_approved_case(save, command, store, monkeypatch):
+    assert command("resume")[:2] == (0, "Nothing to resume.\n")
+    saved = save()
+    with monkeypatch.context() as patch:
+        _cannot_post(patch)
+        code, _, err = _decide(command, saved, "--approve")
+        assert code == 2 and "Approved, but not posted yet. Run `invoice-agent resume`." in err
+        code, out, err = command("resume")
+        assert code == 2 and "case-001: approved, not posted yet" in out and "resume" in err
+    code, out, _ = command("resume")
+    assert code == 0 and out.startswith("case-001: posted PHP") and out.count("\n") == 1
+    assert store.load("case-001").status == "posted"
+    assert command("resume")[:2] == (0, "Nothing to resume.\n")
+
+
+def test_decide_sends_the_posting_as_a_trace_of_the_case(save, command, langfuse_server):
+    assert _decide(command, save(), "--approve")[0] == 0
+    (span,) = langfuse_server.spans()
+    assert span.name == "post_payment" and not span.parent_span_id
+    attributes = {a.key: a.value.string_value for a in span.attributes}
+    assert attributes["langfuse.session.id"] == "case-001"
+
+
+def test_clear_cases_forgets_the_checkpoints(save, command, database_url):
+    _decide(command, save(), "--approve")
+    count = "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'checkpoint%'"
+    with psycopg.connect(database_url) as db:
+        assert db.execute(count).fetchone() == (4,)
+    assert command("clear-cases", "--yes")[0] == 0
+    with psycopg.connect(database_url) as db:
+        assert db.execute(count).fetchone() == (0,)
 
 
 def test_clear_cases_needs_yes(save, command, store):

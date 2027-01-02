@@ -265,6 +265,10 @@ def _parser() -> argparse.ArgumentParser:
     _add_database(decide)
     decide.set_defaults(run=_decide)
 
+    resume = commands.add_parser("resume", help="post what was approved before the program stopped")
+    _add_database(resume)
+    resume.set_defaults(run=_resume)
+
     clear_cases = commands.add_parser(
         "clear-cases", help="delete the saved cases, decisions, postings and log"
     )
@@ -561,21 +565,38 @@ def _case_lines(saved: SavedCase) -> list[str]:
 def _decide(args: argparse.Namespace) -> None:
     case_id, proposal_id = args.case_id, args.proposal
     name = reviewer()
-    store = CaseStore(args.database)
+    if args.approve and args.reason:
+        raise CommandError("An approval does not save a reason. Leave out --reason.")
+    amount = None if args.edit is None else _amount(args.edit)
+    store = CaseWorkflow(args.database)
     store.upgrade_tables()
-    if args.approve:
-        if args.reason:
-            raise CommandError("An approval does not save a reason. Leave out --reason.")
-        status = store.approve(case_id, proposal_id, name)
-    elif args.reject:
-        status = store.reject(case_id, proposal_id, name, args.reason)
-    else:
-        amount = _amount(args.edit)
-        status = store.edit(case_id, proposal_id, name, amount, args.reason)
+    with _tracing():
+        if args.approve:
+            status = store.approve(case_id, proposal_id, name)
+        elif args.reject:
+            status = store.reject(case_id, proposal_id, name, args.reason)
+        else:
+            status = store.edit(case_id, proposal_id, name, amount, args.reason)
     text = outcome(status, store.load(case_id))
-    if status == "outdated":
+    if status in ("outdated", "approved"):
         raise CommandError(text)
     print(text)
+
+
+def _resume(args: argparse.Namespace) -> None:
+    store = CaseWorkflow(args.database)
+    store.upgrade_tables()
+    with _tracing():
+        moved = store.resume()
+    for case_id, status in moved:
+        if status == "approved":
+            print(f"{case_id}: approved, not posted yet")
+        else:
+            print(outcome(status, store.load(case_id)))
+    if not moved:
+        print("Nothing to resume.")
+    if any(status == "approved" for _, status in moved):
+        raise CommandError("Not every case is posted. Run `invoice-agent resume` again.")
 
 
 def _amount(text: str) -> int:
@@ -586,7 +607,7 @@ def _amount(text: str) -> int:
 
 
 def _clear_cases(args: argparse.Namespace) -> None:
-    store = CaseStore(args.database)
+    store = CaseWorkflow(args.database)
     if not args.yes:
         raise CommandError(
             f"This would delete {_count(len(store.summaries()))}, with all decisions, postings "

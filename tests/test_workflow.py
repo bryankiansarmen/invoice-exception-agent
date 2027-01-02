@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 
@@ -7,9 +8,11 @@ import pytest
 from builders import OFF, change_records
 from fakes import FakeModel, call, printed, says, word_search
 from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.types import Command
 
 from invoice_agent import workflow as workflow_module
 from invoice_agent.cases import CaseError, CaseStore, DatabaseProblem
+from invoice_agent.checkpoints import clear_checkpoints
 from invoice_agent.generator import generate
 from invoice_agent.llm import ModelError
 from invoice_agent.pdf import render_invoice
@@ -56,6 +59,12 @@ def _forget_cases(url):
     with psycopg.connect(url) as db:
         db.execute("DROP SCHEMA invoice_agent CASCADE")
     CaseStore(url).create_tables()
+
+
+@contextmanager
+def _checkpoints_off(url):
+    raise psycopg.OperationalError("gone")
+    yield
 
 
 def _stop_after_saving(monkeypatch, workflow, saved_model="fake"):
@@ -209,13 +218,8 @@ def test_a_problem_with_the_checkpoints_is_explained(workflow, monkeypatch):
     with pytest.raises(DatabaseProblem, match="docker compose up"):
         CaseWorkflow(OFF).catch_up("case-001")
 
-    @contextmanager
-    def broken(url):
-        raise psycopg.OperationalError("gone")
-        yield
-
     with monkeypatch.context() as patch:
-        patch.setattr(workflow_module, "open_checkpoints", broken)
+        patch.setattr(workflow_module, "open_checkpoints", _checkpoints_off)
         for run in (lambda: _propose(workflow), lambda: workflow.catch_up("case-001")):
             with pytest.raises(DatabaseProblem, match="gone"):
                 run()
@@ -233,3 +237,221 @@ def test_a_case_that_was_saved_by_another_program_is_refused(workflow):
     workflow.save_proposal(CASE.records, PDF, result, "prompt", "other")
     with pytest.raises(CaseError, match="already saved"):
         _propose(workflow)
+
+
+def _proposed(workflow):
+    _propose(workflow)
+    return workflow.load("case-001").proposal.proposal_id
+
+
+def _approved(workflow):
+    """Only the decision is saved, as if the program stopped after it."""
+    number = _proposed(workflow)
+    assert workflow.decide("case-001", number, "Ana", "approved") == "approved"
+    return number
+
+
+def _resume_directly(workflow, thread, number):
+    with workflow._graph() as graph:
+        config = {"configurable": {"thread_id": thread}}
+        graph.invoke(Command(resume=number), config, durability="sync")
+
+
+def _count_postings(url):
+    with psycopg.connect(url) as db:
+        return db.execute("SELECT count(*) FROM invoice_agent.postings").fetchone()[0]
+
+
+def _events(workflow):
+    return [entry.event for entry in workflow.load("case-001").log]
+
+
+def test_an_approval_continues_the_thread(workflow, database_url):
+    number = _proposed(workflow)
+    before = _state(workflow, "case-001/1").values
+    assert workflow.approve("case-001", number, "Ana") == "posted"
+    state = _state(workflow, "case-001/1")
+    assert state.next == () and state.values == before
+    assert _count_postings(database_url) == 1
+    assert _events(workflow) == ["proposed", "approved", "posted"]
+
+
+def test_a_resume_without_a_decision_posts_nothing(workflow, database_url):
+    number = _proposed(workflow)
+    _resume_directly(workflow, "case-001/1", number)
+    assert _state(workflow, "case-001/1").next == ("wait",)
+    assert workflow.load("case-001").status == "waiting"
+    assert _count_postings(database_url) == 0
+    assert workflow.approve("case-001", number, "Ana") == "posted"
+
+
+def _without_a_thread(workflow, monkeypatch, url):
+    number = _proposed(workflow)
+    clear_checkpoints(url)
+    return number
+
+
+def _saved_without_a_workflow(workflow, monkeypatch, url):
+    result = run_case("case-001", CASE.records, PDF, FakeModel([READ, FOUND]), None)
+    return CaseStore(url).save_proposal(CASE.records, PDF, result, "prompt", "fake")
+
+
+def _with_a_thread_of_another_version(workflow, monkeypatch, url):
+    number = _proposed(workflow)
+    monkeypatch.setattr(workflow_module, "GRAPH_VERSION", 2)
+    return number
+
+
+def _with_a_thread_that_cannot_be_read(workflow, monkeypatch, url):
+    number = _proposed(workflow)
+    with psycopg.connect(url) as db:
+        db.execute("UPDATE workflow.checkpoints SET checkpoint = '{}'")
+    return number
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [
+        _without_a_thread,
+        _saved_without_a_workflow,
+        _with_a_thread_of_another_version,
+        _with_a_thread_that_cannot_be_read,
+    ],
+)
+def test_a_case_without_a_usable_thread_can_be_approved(
+    workflow, monkeypatch, database_url, prepare
+):
+    number = prepare(workflow, monkeypatch, database_url)
+    assert workflow.approve("case-001", number, "Ana") == "posted"
+    assert _count_postings(database_url) == 1
+    assert _state(workflow, "case-001/1").next == ()
+
+
+def test_a_refused_decision_leaves_the_case_waiting(workflow):
+    number = _proposed(workflow)
+    with pytest.raises(CaseError, match="billed total"):
+        workflow.edit("case-001", number, "Ana", CASE.invoice.total + 1, "More.")
+    assert _state(workflow, "case-001/1").next == ("wait",)
+    assert workflow.edit("case-001", number, "Ana", 5_000, "Agreed.") == "posted"
+    assert workflow.load("case-001").summary.amount == 5_000
+
+
+@pytest.mark.parametrize("status", ["closed", "rejected"])
+def test_a_decision_without_a_posting_ends_the_thread(workflow, database_url, status):
+    number = _proposed(workflow)
+    if status == "closed":
+        assert workflow.edit("case-001", number, "Ana", 0, "Nothing owed.") == "closed"
+    else:
+        assert workflow.reject("case-001", number, "Ana", "Not ours.") == "rejected"
+    assert _state(workflow, "case-001/1").next == ()
+    assert _count_postings(database_url) == 0
+
+
+def test_an_outdated_approval_ends_the_thread(workflow):
+    number = _proposed(workflow)
+    workflow.change_order("case-001")
+    assert workflow.approve("case-001", number, "Ana") == "outdated"
+    assert _state(workflow, "case-001/1").next == ()
+
+
+def test_an_approval_counts_if_the_checkpoints_cannot_be_opened(
+    workflow, database_url, monkeypatch, caplog
+):
+    number = _proposed(workflow)
+    with monkeypatch.context() as patch:
+        patch.setattr(workflow_module, "open_checkpoints", _checkpoints_off)
+        assert workflow.approve("case-001", number, "Ana") == "approved"
+    assert "case-001" in caplog.text and "gone" in caplog.text
+    assert _count_postings(database_url) == 0
+    assert workflow.resume() == [("case-001", "posted")]
+    assert _count_postings(database_url) == 1
+    assert workflow.resume() == []
+
+
+def test_a_posting_without_its_checkpoint_is_not_repeated(workflow, database_url, monkeypatch):
+    number = _proposed(workflow)
+    post = CaseWorkflow._post
+
+    def post_and_stop(self, state):
+        post(self, state)
+        raise psycopg.OperationalError("gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CaseWorkflow, "_post", post_and_stop)
+        assert workflow.approve("case-001", number, "Ana") == "posted"
+    assert _state(workflow, "case-001/1").next == ("post",)
+    assert workflow.resume() == [("case-001", "posted")]
+    assert _state(workflow, "case-001/1").next == ()
+    assert _count_postings(database_url) == 1
+    assert _events(workflow).count("posted") == 1
+
+
+@pytest.mark.parametrize("stopped_at", ["check_decision", "post"])
+def test_resume_continues_at_the_step_that_stopped(workflow, monkeypatch, stopped_at):
+    number = _proposed(workflow)
+
+    def stop(self, state):
+        raise psycopg.OperationalError("gone")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(CaseWorkflow, f"_{stopped_at}", stop)
+        assert workflow.approve("case-001", number, "Ana") == "approved"
+    assert _state(workflow, "case-001/1").next == (stopped_at,)
+    assert workflow.resume() == [("case-001", "posted")]
+
+
+def test_resume_leaves_a_waiting_case_alone(workflow):
+    _proposed(workflow)
+    assert workflow.resume() == []
+    assert _state(workflow, "case-001/1").next == ("wait",)
+
+
+def test_resume_reports_a_case_that_is_still_not_posted(workflow, monkeypatch):
+    _approved(workflow)
+
+    def stop(self, state):
+        raise psycopg.OperationalError("gone")
+
+    monkeypatch.setattr(CaseWorkflow, "_post", stop)
+    assert workflow.resume() == [("case-001", "approved")]
+
+
+def test_resume_says_that_the_checkpoints_cannot_be_opened(workflow, monkeypatch):
+    _approved(workflow)
+    monkeypatch.setattr(workflow_module, "open_checkpoints", _checkpoints_off)
+    with pytest.raises(DatabaseProblem, match="gone"):
+        workflow.resume()
+
+
+@pytest.mark.parametrize("has_thread", [True, False])
+def test_many_can_resume_at_once(workflow, database_url, has_thread, caplog):
+    _approved(workflow)
+    if not has_thread:
+        clear_checkpoints(database_url)
+    with ThreadPoolExecutor(4) as pool:
+        for moved in pool.map(lambda _: workflow.resume(), range(4)):
+            assert moved in ([], [("case-001", "posted")])
+    assert _count_postings(database_url) == 1
+    assert _events(workflow).count("posted") == 1
+    assert _state(workflow, "case-001/1").next == () and caplog.text == ""
+
+
+def test_an_approval_and_a_resume_at_once_post_once(workflow, database_url, caplog):
+    number = _proposed(workflow)
+    with ThreadPoolExecutor(3) as pool:
+        resumes = [pool.submit(workflow.resume) for _ in range(2)]
+        assert pool.submit(workflow.approve, "case-001", number, "Ana").result() == "posted"
+        for resume in resumes:
+            resume.result()
+    assert _count_postings(database_url) == 1
+    assert _events(workflow).count("posted") == 1 and caplog.text == ""
+
+
+def test_clearing_forgets_the_threads_too(workflow, database_url):
+    _proposed(workflow)
+    assert workflow.clear() == 1
+    with psycopg.connect(database_url) as db:
+        left = db.execute("SELECT count(*) FROM pg_tables WHERE tablename LIKE 'checkpoint%'")
+        assert left.fetchone() == (0,)
+    with pytest.raises(DatabaseProblem, match="docker compose up"):
+        CaseWorkflow(OFF).clear()
