@@ -214,8 +214,11 @@ class CaseStore:
 
     def save_proposal(
         self, records: CaseRecords, pdf: bytes, result: Result, method: str, model: str
-    ) -> None:
-        """Save what was proposed from these records, unless they changed in the meantime."""
+    ) -> int:
+        """Save what was proposed from these records, unless they changed in the meantime.
+
+        Return the number of the proposal.
+        """
         case_id = result.case_id
         stored = records.model_dump_json()
         with self._connect() as connection:
@@ -243,6 +246,15 @@ class CaseStore:
             payable = result.settlement.payable if result.settlement else None
             details = {"proposal_id": proposal_id, "status": result.status, "payable": payable}
             _add_to_log(connection, case_id, "proposed", details)
+            return proposal_id
+
+    def count_proposals(self, case_id: str) -> int:
+        """Of a case that is saved or not."""
+        with self._connect() as connection:
+            (count,) = connection.execute(
+                "SELECT count(*) FROM {schema}.proposals WHERE case_id = %s", (case_id,)
+            ).fetchone()
+        return count
 
     def approve(self, case_id: str, proposal_id: int, reviewer: str) -> Status:
         """Post the proposed amount.
