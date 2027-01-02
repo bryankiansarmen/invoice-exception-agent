@@ -42,8 +42,9 @@ class NoRequests:
 class OnlyReadable:
     """Stops at a reply that cannot be read. `run_case` would send that case to a person.
 
-    Such a reply cannot be saved, so `check` could not repeat results that depend on it. And an
-    attack would look like a success if only its original case went to a person.
+    Such a reply cannot be saved, so `check` could not repeat results that depend on it. It could
+    also hide a wrong amount from a score, and an attack would look like a success if only its
+    original case went to a person.
     """
 
     def __init__(self, model: Model):

@@ -644,7 +644,7 @@ def _score(args: argparse.Namespace) -> None:
         for case_id, (records, _) in files.items()
     }
     # The pace is inside, so that a saved reply does not wait.
-    model = SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies)
+    model = OnlyReadable(SavedReplies(PacedModel(GeminiModel(args.model, key)), args.replies))
     outcomes = [from_rules(predict(case)) for case in cases]
     answer_of = {answer.case_id: answer for answer in answers}
     started = []

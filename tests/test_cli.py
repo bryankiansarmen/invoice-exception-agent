@@ -251,9 +251,9 @@ def score(dataset, tmp_path, monkeypatch, local_models):
     monkeypatch.setattr(cli, "PacedModel", lambda model: PacedModel(model, 0))
     cases, answers = load_cases(dataset), load_answers(dataset)
 
-    def score(database, *options, stop_after=None):
+    def score(database, *options, stop_after=None, wrap=lambda model: model):
         model = RightModel(cases, answers, stop_after)
-        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: model)
+        monkeypatch.setattr(cli, "GeminiModel", lambda name, key: wrap(model))
         folders = ["--data", str(dataset), "--out", str(tmp_path / "results")]
         folders += ["--replies", str(tmp_path / "replies"), "--database", database]
         return main(["score", *folders, *options]), model.answered
@@ -265,6 +265,17 @@ def score(dataset, tmp_path, monkeypatch, local_models):
 def indexed(dataset, database_url, local_models):
     assert main(["index", "--data", str(dataset), "--database", database_url]) == 0
     return database_url
+
+
+@pytest.mark.parametrize("about", ["invoice", "contract"])
+def test_score_stops_at_a_reply_that_cannot_be_read(score, indexed, tmp_path, capsys, about):
+    """Counted as sent to a person, it could hide a wrong amount."""
+    code, first = score(indexed, wrap=lambda model: UnreadableModel(model, about))
+    err = capsys.readouterr().err
+    assert code == 2 and "Stopped at case-" in err and "cannot be read" in err
+    assert not (tmp_path / "results").exists()
+    code, rest = score(indexed)
+    assert code == 0 and rest and not set(first) & set(rest)
 
 
 @pytest.fixture
