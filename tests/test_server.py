@@ -2,7 +2,7 @@ import subprocess
 import sys
 
 import pytest
-from builders import OFF, PDF, change_records, make_records, save_case
+from builders import OFF, PDF, change_records, make_records, save_case, save_old_cases
 from fastapi.testclient import TestClient
 
 from invoice_agent.cases import CaseStore
@@ -162,5 +162,29 @@ def test_the_server_has_no_model():
 def test_the_server_listens_on_this_computer_only(monkeypatch):
     calls = []
     monkeypatch.setattr("uvicorn.run", lambda app, **options: calls.append(options))
-    main(["--port", "8123"])
+    main(["--port", "8123", "--database", OFF])
     assert (calls[0]["host"], calls[0]["port"]) == ("127.0.0.1", 8123)
+
+
+@pytest.fixture
+def started(monkeypatch):
+    """Start the server as the command does, and return a client for its app."""
+    apps = []
+    monkeypatch.setattr("uvicorn.run", lambda app, **options: apps.append(app))
+
+    def start(url):
+        main(["--database", url])
+        return TestClient(apps[-1], base_url="http://127.0.0.1")
+
+    return start
+
+
+def test_cases_from_the_version_before_can_be_decided(started, database_url):
+    save_old_cases(database_url)
+    response = _post(started(database_url), "approve", "case-002", proposal_id=2)
+    assert (response.status_code, response.json()["status"]) == (200, "posted")
+
+
+def test_the_server_starts_while_the_database_is_off(started):
+    response = started(OFF).get("/api/cases")
+    assert response.status_code == 503 and "docker compose up -d db" in response.json()["detail"]

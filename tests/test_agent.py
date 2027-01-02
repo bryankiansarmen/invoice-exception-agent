@@ -400,3 +400,13 @@ def test_only_calls_that_reached_a_tool_are_recorded():
     )
     assert result.finding is not None
     assert result.steps == ()
+
+
+def test_the_model_cannot_post_a_payment():
+    _, fake = _investigate([call("search_contract", query="fuel surcharge"), _right()])
+    _, read_whole = _read_whole([_right()])
+    for request in fake.requests + read_whole.requests:
+        assert "post_payment" not in request.model_dump_json()
+    _, fake = _investigate([call("post_payment", case_id=CASE.case_id, proposal_id=1), _right()])
+    (message,) = _last_messages(fake)
+    assert message.text == "There is no tool called post_payment."

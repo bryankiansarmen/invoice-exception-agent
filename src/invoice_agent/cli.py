@@ -559,6 +559,7 @@ def _decide(args: argparse.Namespace) -> None:
     case_id, proposal_id = args.case_id, args.proposal
     name = reviewer()
     store = CaseStore(args.database)
+    store.upgrade_tables()
     if args.approve:
         if args.reason:
             raise CommandError("An approval does not save a reason. Leave out --reason.")

@@ -250,3 +250,11 @@ def test_a_mistyped_database_address_is_not_shown(url):
     assert done.returncode != 0
     assert "DATABASE_URL" in done.stderr.strip().splitlines()[-1]
     assert "HUN" not in done.stderr
+
+
+def test_a_copy_from_the_version_before_has_ended(client, database_url):
+    copy = _start(client)
+    with psycopg.connect(database_url) as connection:
+        connection.execute(f"DROP TABLE copy_{copy['X-Demo-Copy']}.invoice_claims CASCADE")
+    assert _seen(_post(client, copy, "approve")) == ENDED
+    assert _view(client, copy)["row"]["status"] == "waiting"

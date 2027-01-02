@@ -10,15 +10,15 @@ import psycopg
 from psycopg import sql
 
 from invoice_agent.base import Record
-from invoice_agent.case_tables import CREATE, DROP
+from invoice_agent.case_tables import CREATE, DROP, UPGRADE
 from invoice_agent.database import explain
 from invoice_agent.models import CaseRecords, Invoice
 from invoice_agent.money import format_php
 from invoice_agent.result import Result
 
-Status = Literal["waiting", "outdated", "posted", "closed", "rejected"]
-_Action = Literal["approved", "edited", "rejected"]
-_ACTIONS = get_args(_Action)
+Status = Literal["waiting", "outdated", "approved", "posted", "closed", "rejected"]
+DecisionAction = Literal["approved", "edited", "rejected"]
+_ACTIONS = get_args(DecisionAction)
 
 # JSON is read as text, so that pydantic checks it.
 _CASE = "SELECT status, records::text, pdf FROM {schema}.cases WHERE case_id = %s"
@@ -111,6 +111,12 @@ class SavedCase(Record):
         )
 
 
+class Posting(Record):
+    case_id: str
+    amount: int
+    already_posted: bool
+
+
 class OrderChange(Record):
     order_number: str
     sku: str
@@ -139,14 +145,28 @@ class CaseStore:
         self._connect_timeout = connect_timeout
 
     def create_tables(self) -> None:
-        """Safe to repeat. Saved cases stay as they are."""
+        """Safe to repeat. Saved cases stay as they are, also those of an older version."""
+        self._prepare_tables(create=True)
+
+    def upgrade_tables(self) -> None:
+        """Only bring tables of an older version up to date. Safe to repeat."""
+        self._prepare_tables(create=False)
+
+    def _prepare_tables(self, create: bool) -> None:
         with self._connect() as connection:
             # One program at a time, because two cannot create the same schema at once.
-            name = sql.Identifier(self._schema, "cases").as_string()
-            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (name,))
+            cases, claims = (
+                sql.Identifier(self._schema, table).as_string()
+                for table in ("cases", "invoice_claims")
+            )
+            connection.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (cases,))
             # CREATE locks tables that exist too, which can deadlock with a decision.
-            (table,) = connection.execute("SELECT to_regclass(%s)", (name,)).fetchone()
-            if table is None:
+            has_cases, has_claims = connection.execute(
+                "SELECT to_regclass(%s) IS NOT NULL, to_regclass(%s) IS NOT NULL", (cases, claims)
+            ).fetchone()
+            if has_cases and not has_claims:
+                connection.execute(UPGRADE)
+            elif create and not has_cases:
                 connection.execute(CREATE)
 
     def find(self, case_id: str) -> SavedCase | None:
@@ -230,26 +250,65 @@ class CaseStore:
         This and the two methods below return the new status. "outdated" means that the records
         changed, so nothing was decided. A CaseError means that nothing was changed.
         """
-        return self._decide(case_id, proposal_id, reviewer, "approved")
+        return self._decide(case_id, proposal_id, reviewer, "approved", None, "", post=True)
 
     def edit(
         self, case_id: str, proposal_id: int, reviewer: str, amount: int, reason: str
     ) -> Status:
         """Post another amount."""
-        return self._decide(case_id, proposal_id, reviewer, "edited", amount, reason)
+        return self._decide(case_id, proposal_id, reviewer, "edited", amount, reason, post=True)
 
     def reject(self, case_id: str, proposal_id: int, reviewer: str, reason: str) -> Status:
         """Refuse the invoice, and post nothing."""
-        return self._decide(case_id, proposal_id, reviewer, "rejected", reason=reason)
+        return self._decide(case_id, proposal_id, reviewer, "rejected", None, reason, post=True)
+
+    def decide(
+        self,
+        case_id: str,
+        proposal_id: int,
+        reviewer: str,
+        action: DecisionAction,
+        amount: int | None = None,
+        reason: str = "",
+    ) -> Status:
+        """Save a decision with the same checks, and leave the posting to `post_approved`.
+
+        The new status is "approved" if there is an amount to post.
+        """
+        if (action == "edited") != (amount is not None):
+            raise CaseError("Give an amount to edit it, and only then.")
+        return self._decide(case_id, proposal_id, reviewer, action, amount, reason, post=False)
+
+    def post_approved(self, case_id: str, proposal_id: int) -> Posting:
+        """Post the amount that a person decided on. Safe to repeat."""
+        with self._connect() as connection:
+            status, _ = _lock(connection, case_id)
+            if status not in ("approved", "posted"):
+                raise CaseError(f"{case_id} is {status}, so nothing was posted.")
+            decided, amount, reviewer = connection.execute(
+                "SELECT proposal_id, amount, reviewer FROM {schema}.decisions WHERE case_id = %s",
+                (case_id,),
+            ).fetchone()
+            if proposal_id != decided:
+                raise CaseError(
+                    f"The decision on {case_id} is about proposal {decided}, not {proposal_id}. "
+                    "Nothing was posted."
+                )
+            if status == "approved":
+                # Nobody can add a proposal after the decision, so the latest is the decided one.
+                invoice = _latest_proposal(connection, case_id).result.invoice
+                _post(connection, case_id, amount, invoice, reviewer)
+            return Posting(case_id=case_id, amount=amount, already_posted=status == "posted")
 
     def _decide(
         self,
         case_id: str,
         proposal_id: int,
         reviewer: str,
-        action: _Action,
-        amount: int | None = None,
-        reason: str = "",
+        action: DecisionAction,
+        amount: int | None,
+        reason: str,
+        post: bool,
     ) -> Status:
         reviewer, reason = _storable(reviewer), _storable(reason)
         if not reviewer:
@@ -290,16 +349,17 @@ class CaseStore:
             )
             details = {"proposal_id": proposal_id, "amount": amount, "reason": reason}
             _add_to_log(connection, case_id, action, details, reviewer)
-            if amount is None:
-                status = "rejected"
+            if amount:
+                _claim(connection, case_id, invoice)
+                if post:
+                    _post(connection, case_id, amount, invoice, reviewer)
+                    return "posted"
+                status = "approved"
             elif amount == 0:
                 status = "closed"
                 _add_to_log(connection, case_id, "closed", {}, reviewer)
             else:
-                status = "posted"
-                _post(connection, case_id, amount, invoice)
-                details = {"amount": amount, "invoice_number": invoice.number}
-                _add_to_log(connection, case_id, "posted", details, reviewer)
+                status = "rejected"
             _set_status(connection, case_id, status)
             return status
 
@@ -351,6 +411,11 @@ class CaseStore:
             with psycopg.connect(self._url, connect_timeout=self._connect_timeout) as raw:
                 yield _Connection(raw, self._schema)
         except psycopg.errors.UndefinedTable as error:
+            if "invoice_claims" in str(error):
+                raise NoTables(
+                    "These cases were saved by an older version. Restart `invoice-agent-server`, "
+                    "or run `invoice-agent decide`."
+                ) from error
             raise NoTables("No cases are saved yet. Run `invoice-agent process` first.") from error
         except psycopg.Error as error:
             raise DatabaseProblem(explain(error)) from error
@@ -423,20 +488,37 @@ def _check_not_invoiced_before(invoice: Invoice, records: CaseRecords) -> None:
             )
 
 
-def _post(connection: _Connection, case_id: str, amount: int, invoice: Invoice) -> None:
-    try:
-        connection.execute(
-            "INSERT INTO {schema}.postings (case_id, amount, supplier_id, invoice_number) "
-            "VALUES (%s, %s, %s, %s)",
-            (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
-        )
-    except psycopg.errors.UniqueViolation as error:
-        if error.diag.constraint_name != "one_posting_per_invoice":
-            raise
+def _claim(connection: _Connection, case_id: str, invoice: Invoice) -> None:
+    """Keep the invoice number for this case, so that no other case can be paid for it."""
+    number = _storable(invoice.number)
+    claimed = connection.execute(
+        "INSERT INTO {schema}.invoice_claims (case_id, supplier_id, invoice_number) "
+        "VALUES (%s, %s, %s) ON CONFLICT DO NOTHING",
+        (case_id, invoice.supplier_id, number),
+    ).rowcount
+    if not claimed:
+        (status,) = connection.execute(
+            "SELECT status FROM {schema}.cases JOIN {schema}.invoice_claims USING (case_id) "
+            "WHERE supplier_id = %s AND upper(invoice_number) = upper(%s)",
+            (invoice.supplier_id, number),
+        ).fetchone()
         raise CaseError(
-            f"Invoice {invoice.number} from this supplier has already been posted for another "
+            f"Invoice {invoice.number} from this supplier has already been {status} for another "
             "case. Edit the amount to zero, or reject it."
-        ) from error
+        )
+
+
+def _post(
+    connection: _Connection, case_id: str, amount: int, invoice: Invoice, reviewer: str
+) -> None:
+    connection.execute(
+        "INSERT INTO {schema}.postings (case_id, amount, supplier_id, invoice_number) "
+        "VALUES (%s, %s, %s, %s)",
+        (case_id, amount, invoice.supplier_id, _storable(invoice.number)),
+    )
+    details = {"amount": amount, "invoice_number": invoice.number}
+    _add_to_log(connection, case_id, "posted", details, reviewer)
+    _set_status(connection, case_id, "posted")
 
 
 def _storable(text: str) -> str:

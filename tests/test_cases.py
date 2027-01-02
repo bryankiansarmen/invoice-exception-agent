@@ -11,11 +11,20 @@ from builders import (
     make_records,
     make_result,
     save_case,
+    save_old_cases,
 )
 from fakes import FakeEmbedder, FakeReranker
 from psycopg.rows import dict_row
 
-from invoice_agent.cases import CaseError, CaseStore, DatabaseProblem, NotSaved, OrderChange
+from invoice_agent.cases import (
+    CaseError,
+    CaseStore,
+    DatabaseProblem,
+    NoTables,
+    NotSaved,
+    OrderChange,
+    Posting,
+)
 from invoice_agent.result import ToolStep
 from invoice_agent.search import ClauseIndex
 
@@ -42,8 +51,35 @@ def _reject(store, saved, reason="Not ours."):
     return store.reject(saved.case_id, saved.proposal.proposal_id, "Ana", reason)
 
 
-ACTIONS = pytest.mark.parametrize("act", [_approve, _edit, _reject])
-PAYING = pytest.mark.parametrize("act", [_approve, _edit])
+def _decide(store, saved, action, amount=None, reason=""):
+    """Save the decision, and post nothing yet."""
+    return store.decide(
+        saved.case_id, saved.proposal.proposal_id, "Ana", action, amount=amount, reason=reason
+    )
+
+
+def _only_approve(store, saved):
+    return _decide(store, saved, "approved")
+
+
+def _only_edit(store, saved, amount=90_000, reason="Agreed by phone."):
+    return _decide(store, saved, "edited", amount, reason)
+
+
+def _only_reject(store, saved, reason="Not ours."):
+    return _decide(store, saved, "rejected", reason=reason)
+
+
+def _post(store, saved):
+    return store.post_approved(saved.case_id, saved.proposal.proposal_id)
+
+
+APPROVING = pytest.mark.parametrize("approve", [_approve, _only_approve])
+EDITING = pytest.mark.parametrize("edit", [_edit, _only_edit])
+ACTIONS = pytest.mark.parametrize(
+    "act", [_approve, _edit, _reject, _only_approve, _only_edit, _only_reject]
+)
+PAYING = pytest.mark.parametrize("act", [_approve, _edit, _only_approve, _only_edit])
 
 
 def _assert_undecided(store, url, case_id="case-001"):
@@ -153,7 +189,7 @@ def test_an_outdated_case_waits_again_after_processing(store, database_url):
     assert save_case(store).status == "waiting"
 
 
-@pytest.mark.parametrize("status", ["posted", "closed", "rejected"])
+@pytest.mark.parametrize("status", ["approved", "posted", "closed", "rejected"])
 def test_a_decided_case_is_never_processed_again(store, database_url, status):
     save_case(store)
     _execute(database_url, "UPDATE invoice_agent.cases SET status = %s", (status,))
@@ -188,7 +224,7 @@ def test_a_schema_name_is_quoted(database_url):
     assert store.clear() == 1
 
 
-@pytest.mark.parametrize("table", ["proposals", "decisions", "postings", "log"])
+@pytest.mark.parametrize("table", ["proposals", "decisions", "invoice_claims", "postings", "log"])
 @pytest.mark.parametrize(
     "sql", ["UPDATE {} SET case_id = case_id", "DELETE FROM {}", "TRUNCATE {} CASCADE"]
 )
@@ -219,6 +255,10 @@ def test_clearing_removes_cases_and_keeps_the_search_index(store, database_url):
     save_case(store)
     assert store.clear() == 1
     assert len(_rows(database_url, "clauses")) == 2
+    left = "SELECT relname FROM pg_class WHERE relnamespace = 'invoice_agent'::regnamespace"
+    with psycopg.connect(database_url) as connection:
+        names = {name for (name,) in connection.execute(f"{left} AND relkind = 'r'")}
+    assert names == {"clauses"}
     store.create_tables()
     assert store.summaries() == []
 
@@ -306,11 +346,12 @@ def test_rejecting_posts_nothing(store, database_url):
     assert [e.event for e in after.log] == ["proposed", "rejected"]
 
 
+@EDITING
 @pytest.mark.parametrize("amount", [-1, 112_001])
-def test_an_edited_amount_stays_within_the_billed_total(store, database_url, amount):
+def test_an_edited_amount_stays_within_the_billed_total(store, database_url, amount, edit):
     saved = save_case(store)
     with pytest.raises(CaseError, match="billed total"):
-        _edit(store, saved, amount)
+        edit(store, saved, amount)
     _assert_undecided(store, database_url)
 
 
@@ -319,36 +360,39 @@ def test_the_limits_of_an_edited_amount_are_accepted(store, amount, status):
     assert _edit(store, save_case(store), amount) == status
 
 
-def test_a_proposal_above_the_billed_total_cannot_be_approved(store, database_url):
+@APPROVING
+def test_a_proposal_above_the_billed_total_cannot_be_approved(store, database_url, approve):
     saved = save_case(store, payable=112_001)
     with pytest.raises(CaseError, match="billed total"):
-        _approve(store, saved)
+        approve(store, saved)
     _assert_undecided(store, database_url)
 
 
-def test_a_case_without_an_amount_cannot_be_approved(store, database_url):
+@APPROVING
+def test_a_case_without_an_amount_cannot_be_approved(store, database_url, approve):
     saved = save_case(store, status="needs_person", settlement=None)
     with pytest.raises(CaseError, match="no proposed amount"):
-        _approve(store, saved)
+        approve(store, saved)
     _assert_undecided(store, database_url)
 
 
 def test_an_unreadable_invoice_can_only_be_rejected(store, database_url):
     saved = save_case(store, status="needs_person", settlement=None, invoice=None)
-    for act in (_approve, _edit):
+    for act in (_approve, _edit, _only_approve, _only_edit):
         with pytest.raises(CaseError, match="can only be rejected"):
             act(store, saved)
     _assert_undecided(store, database_url)
     assert _reject(store, saved) == "rejected"
 
 
+@pytest.mark.parametrize(("edit", "reject"), [(_edit, _reject), (_only_edit, _only_reject)])
 @pytest.mark.parametrize("reason", ["", " \0 "])
-def test_editing_and_rejecting_need_a_reason(store, database_url, reason):
+def test_editing_and_rejecting_need_a_reason(store, database_url, reason, edit, reject):
     saved = save_case(store)
     with pytest.raises(CaseError, match="Give a reason"):
-        _edit(store, saved, reason=reason)
+        edit(store, saved, reason=reason)
     with pytest.raises(CaseError, match="Give a reason"):
-        _reject(store, saved, reason)
+        reject(store, saved, reason)
     _assert_undecided(store, database_url)
 
 
@@ -363,6 +407,8 @@ def test_a_blank_reviewer_is_refused(store, database_url):
     saved = save_case(store)
     with pytest.raises(CaseError, match="reviewer"):
         store.approve("case-001", saved.proposal.proposal_id, " \0")
+    with pytest.raises(CaseError, match="reviewer"):
+        store.decide("case-001", saved.proposal.proposal_id, " \0", "approved")
     _assert_undecided(store, database_url)
 
 
@@ -373,6 +419,7 @@ def test_a_blank_reviewer_is_refused(store, database_url):
         (_approve, "posted"),
         (lambda store, saved: _edit(store, saved, 0), "closed"),
         (_reject, "rejected"),
+        (_only_approve, "approved"),
     ],
 )
 def test_a_decided_case_cannot_be_decided_again(store, database_url, first, status, act):
@@ -537,6 +584,85 @@ def test_creating_tables_that_exist_does_not_wait_for_a_decision(store, database
         CaseStore(f"{database_url} options='-c lock_timeout=500'").create_tables()
 
 
+OLD = ("cases", "proposals", "decisions", "postings", "log")
+
+
+@pytest.fixture
+def old_store(database_url):
+    save_old_cases(database_url)
+    return CaseStore(database_url)
+
+
+@pytest.mark.parametrize("method", ["create_tables", "upgrade_tables"])
+def test_old_tables_are_upgraded_and_keep_every_row(old_store, database_url, method):
+    before = {table: _rows(database_url, table) for table in OLD}
+    getattr(old_store, method)()
+    getattr(old_store, method)()
+    assert {table: _rows(database_url, table) for table in OLD} == before
+    claim = {"case_id": "case-001", "supplier_id": "SUP-01", "invoice_number": "INV-1"}
+    assert _rows(database_url, "invoice_claims") == [claim]
+    with pytest.raises(psycopg.errors.RaiseException, match="cannot be changed"):
+        _execute(database_url, "DELETE FROM invoice_agent.invoice_claims")
+    _execute(database_url, "UPDATE invoice_agent.cases SET status = 'approved'")
+    with pytest.raises(psycopg.errors.CheckViolation):
+        _execute(database_url, "UPDATE invoice_agent.cases SET status = 'paid'")
+
+
+def test_an_upgraded_case_can_be_decided(old_store):
+    old_store.upgrade_tables()
+    assert _approve(old_store, old_store.load("case-002")) == "posted"
+    again = save_case(old_store, "case-003", number="inv-1")
+    with pytest.raises(CaseError, match="already been posted"):
+        _approve(old_store, again)
+
+
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_an_older_program_cannot_post_without_a_claim(database_url, upgraded):
+    """An older server can still run after the upgrade. It writes no claim."""
+    store = CaseStore(database_url)
+    if upgraded:
+        save_old_cases(database_url)
+    store.create_tables()
+    saved = save_case(store, "case-003", number="INV-3")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation, match="postings_claim_fkey"):
+        _execute(
+            database_url,
+            "INSERT INTO invoice_agent.decisions "
+            "(case_id, proposal_id, action, amount, reason, reviewer) "
+            f"VALUES ('case-003', {saved.proposal.proposal_id}, 'approved', 5000, '', 'Ana');"
+            "INSERT INTO invoice_agent.postings (case_id, amount, supplier_id, invoice_number) "
+            "VALUES ('case-003', 5000, 'SUP-01', 'INV-3')",
+        )
+    _assert_undecided(store, database_url, "case-003")
+    assert _approve(store, saved) == "posted"
+
+
+def test_upgrading_nothing_creates_nothing(database_url):
+    CaseStore(database_url).upgrade_tables()
+    with pytest.raises(NoTables, match="No cases are saved yet"):
+        CaseStore(database_url).summaries()
+
+
+def test_old_tables_without_an_upgrade_are_named_as_old(old_store, database_url):
+    with pytest.raises(NoTables, match="older version"):
+        _approve(old_store, old_store.load("case-002"))
+    _assert_undecided(old_store, database_url, "case-002")
+
+
+def test_old_tables_can_be_upgraded_by_several_programs_at_once(old_store, database_url):
+    with ThreadPoolExecutor(4) as pool:
+        for upgraded in [pool.submit(old_store.create_tables) for _ in range(4)]:
+            upgraded.result()
+    assert len(_rows(database_url, "invoice_claims")) == 1
+
+
+def test_upgraded_tables_do_not_wait_for_a_decision(old_store, database_url):
+    old_store.upgrade_tables()
+    with psycopg.connect(database_url) as other:
+        other.execute("LOCK TABLE invoice_agent.decisions, invoice_agent.log IN ROW EXCLUSIVE MODE")
+        CaseStore(f"{database_url} options='-c lock_timeout=500'").create_tables()
+
+
 def test_tables_can_be_created_by_several_programs_at_once(database_url):
     with ThreadPoolExecutor(8) as pool:
         for created in [pool.submit(CaseStore(database_url).create_tables) for _ in range(8)]:
@@ -593,3 +719,137 @@ def test_steps_are_saved(store):
     step = ToolStep(name="search_contract", arguments={"query": "fuel\0surcharge"}, output="[]")
     save_case(store, steps=(step,))
     assert store.load("case-001").proposal.result.steps == (step,)
+
+
+def test_a_decision_alone_posts_nothing(store, database_url):
+    assert _only_edit(store, save_case(store), 5_000) == "approved"
+    after = store.load("case-001")
+    assert (after.status, after.summary.amount) == ("approved", 5_000)
+    assert store.summaries() == [after.summary] and not after.needs_processing
+    assert [entry.event for entry in after.log] == ["proposed", "edited"]
+    assert _rows(database_url, "postings") == []
+
+
+def test_approving_alone_keeps_the_proposed_amount(store):
+    assert _only_approve(store, save_case(store)) == "approved"
+    assert store.load("case-001").summary.amount == 100_800
+
+
+@pytest.mark.parametrize(
+    ("decide", "status"),
+    [
+        (lambda store, saved: _only_edit(store, saved, 0), "closed"),
+        (_only_reject, "rejected"),
+        (lambda store, saved: _edit(store, saved, 0), "closed"),
+        (_reject, "rejected"),
+    ],
+)
+def test_a_decision_without_an_amount_to_post_is_final(store, database_url, decide, status):
+    saved = save_case(store)
+    assert decide(store, saved) == status
+    assert _rows(database_url, "invoice_claims") == []
+    with pytest.raises(CaseError, match=f"case-001 is {status}, so nothing was posted"):
+        _post(store, saved)
+
+
+@pytest.mark.parametrize(("action", "amount"), [("edited", None), ("approved", 5), ("rejected", 5)])
+def test_only_an_edit_has_an_amount(store, database_url, action, amount):
+    saved = save_case(store)
+    with pytest.raises(CaseError, match="amount"):
+        _decide(store, saved, action, amount, "Agreed by phone.")
+    _assert_undecided(store, database_url)
+
+
+@pytest.mark.parametrize("act", [_approve, _edit, _only_approve, _only_edit])
+@pytest.mark.parametrize(("first", "word"), [(_approve, "posted"), (_only_approve, "approved")])
+def test_one_invoice_number_is_allowed_once(store, database_url, first, word, act):
+    first(store, save_case(store))
+    again = save_case(store, "case-002", number=" inv-7\0")
+    with pytest.raises(CaseError, match=f"already been {word} for another case"):
+        act(store, again)
+    _assert_undecided(store, database_url, "case-002")
+    assert _edit(store, again, 0) == "closed"
+
+
+def _at_once(*calls):
+    """Run each call in a thread, and return the results and the refusals."""
+    barrier = Barrier(len(calls))
+
+    def run(call):
+        barrier.wait()
+        try:
+            return call()
+        except CaseError as error:
+            return error
+
+    with ThreadPoolExecutor(len(calls)) as pool:
+        found = list(pool.map(run, calls))
+    refused = [x for x in found if isinstance(x, CaseError)]
+    return [x for x in found if x not in refused], refused
+
+
+def test_two_paths_at_once_allow_one_invoice(store, database_url):
+    first, second = save_case(store), save_case(store, "case-002", number="inv-7")
+    done, refused = _at_once(lambda: _approve(store, first), lambda: _only_approve(store, second))
+    assert len(done) == len(refused) == 1 and "for another case" in str(refused[0])
+    assert len(_rows(database_url, "invoice_claims")) == len(_rows(database_url, "decisions")) == 1
+
+
+def test_an_approved_amount_is_posted_once(store, database_url):
+    saved = save_case(store)
+    _only_edit(store, saved, 5_000)
+    posting = Posting(case_id="case-001", amount=5_000, already_posted=False)
+    assert _post(store, saved) == posting
+    after = store.load("case-001")
+    assert _post(store, saved) == posting.model_copy(update={"already_posted": True})
+    assert store.load("case-001") == after and after.status == "posted"
+    (row,) = _rows(database_url, "postings")
+    assert (row["amount"], row["supplier_id"], row["invoice_number"]) == (5_000, "SUP-01", "INV-7")
+    assert [(entry.event, entry.reviewer) for entry in after.log[1:]] == [
+        ("edited", "Ana"),
+        ("posted", "Ana"),
+    ]
+    assert after.log[-1].details == {"amount": 5_000, "invoice_number": "INV-7"}
+
+
+def test_a_case_posted_in_one_step_is_not_posted_again(store, database_url):
+    saved = save_case(store)
+    _approve(store, saved)
+    assert _post(store, saved).already_posted
+    assert len(_rows(database_url, "postings")) == 1
+
+
+def test_two_postings_at_once_give_one(store, database_url):
+    saved = save_case(store)
+    _only_approve(store, saved)
+    done, refused = _at_once(*[lambda: _post(store, saved)] * 2)
+    assert refused == [] and sorted(x.already_posted for x in done) == [False, True]
+    assert len(_rows(database_url, "postings")) == 1
+    assert [entry.event for entry in store.load("case-001").log].count("posted") == 1
+
+
+def test_a_case_without_a_decision_is_not_posted(store, database_url):
+    saved = save_case(store)
+    with pytest.raises(CaseError, match="case-001 is waiting, so nothing was posted"):
+        _post(store, saved)
+    change_records(database_url, make_records(quantity=11))
+    assert _only_approve(store, saved) == "outdated"
+    with pytest.raises(CaseError, match="case-001 is outdated, so nothing was posted"):
+        _post(store, saved)
+    assert _rows(database_url, "postings") == []
+
+
+@pytest.mark.parametrize("decide", [_only_approve, _approve])
+@pytest.mark.parametrize("step", [-1, 1])
+def test_another_proposal_is_not_posted(store, decide, step):
+    saved = save_case(store)
+    decide(store, saved)
+    before, number = store.load("case-001"), saved.proposal.proposal_id
+    with pytest.raises(CaseError, match=f"is about proposal {number}, not {number + step}"):
+        store.post_approved("case-001", number + step)
+    assert store.load("case-001") == before
+
+
+def test_an_unknown_case_is_not_posted(store):
+    with pytest.raises(NotSaved, match="case-999"):
+        store.post_approved("case-999", 1)

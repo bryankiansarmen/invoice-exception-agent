@@ -6,6 +6,7 @@ from collections import Counter
 
 import psycopg
 import pytest
+from builders import save_old_cases
 from conftest import LANGFUSE
 from fakes import (
     AttackedModel,
@@ -702,6 +703,12 @@ def test_decide_uses_the_reviewer_setting(save, command, store, monkeypatch):
     monkeypatch.setenv("INVOICE_AGENT_REVIEWER", " ")
     _decide(command, save("case-002"), "--approve")
     assert store.load("case-002").log[-1].reviewer == "reviewer"
+
+
+def test_decide_upgrades_cases_from_the_version_before(command, store, database_url):
+    save_old_cases(database_url)
+    code, out, _ = _decide(command, store.load("case-002"), "--approve")
+    assert code == 0 and "case-002: posted" in out
 
 
 @pytest.mark.parametrize("amount", ["12.345", "-5"])
