@@ -308,7 +308,7 @@ The database itself refuses to:
 
 - post an amount without a decision to approve or edit, or an amount that differs from that decision
 - post a case twice
-- approve or post the same invoice number from the same supplier twice
+- post an amount without a reserved invoice number, or reserve the same number from the same supplier twice
 
 If less than the billed total is approved, or the invoice is rejected, the page also shows a draft email to
 the supplier, with a copy button. This is the one for `case-001`:

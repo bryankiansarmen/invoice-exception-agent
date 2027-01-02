@@ -616,6 +616,27 @@ def test_an_upgraded_case_can_be_decided(old_store):
         _approve(old_store, again)
 
 
+@pytest.mark.parametrize("upgraded", [True, False])
+def test_an_older_program_cannot_post_without_a_claim(database_url, upgraded):
+    """An older server can still run after the upgrade. It writes no claim."""
+    store = CaseStore(database_url)
+    if upgraded:
+        save_old_cases(database_url)
+    store.create_tables()
+    saved = save_case(store, "case-003", number="INV-3")
+    with pytest.raises(psycopg.errors.ForeignKeyViolation, match="postings_claim_fkey"):
+        _execute(
+            database_url,
+            "INSERT INTO invoice_agent.decisions "
+            "(case_id, proposal_id, action, amount, reason, reviewer) "
+            f"VALUES ('case-003', {saved.proposal.proposal_id}, 'approved', 5000, '', 'Ana');"
+            "INSERT INTO invoice_agent.postings (case_id, amount, supplier_id, invoice_number) "
+            "VALUES ('case-003', 5000, 'SUP-01', 'INV-3')",
+        )
+    _assert_undecided(store, database_url, "case-003")
+    assert _approve(store, saved) == "posted"
+
+
 def test_upgrading_nothing_creates_nothing(database_url):
     CaseStore(database_url).upgrade_tables()
     with pytest.raises(NoTables, match="No cases are saved yet"):

@@ -16,6 +16,10 @@ CREATE TABLE IF NOT EXISTS {schema}.invoice_claims (
 CREATE UNIQUE INDEX IF NOT EXISTS one_claim_per_invoice
     ON {schema}.invoice_claims (supplier_id, upper(invoice_number));
 """
+# An older program that still runs writes no claim, so this stops it from posting.
+_HAS_CLAIM = (
+    "CONSTRAINT postings_claim_fkey FOREIGN KEY (case_id) REFERENCES {schema}.invoice_claims"
+)
 
 _TABLES = """
 CREATE SCHEMA IF NOT EXISTS {schema};
@@ -57,6 +61,7 @@ CREATE TABLE IF NOT EXISTS {schema}.postings (
     supplier_id text NOT NULL,
     invoice_number text NOT NULL,
     posted_at timestamptz NOT NULL DEFAULT now(),
+    {has_claim},
     -- A rejected case has no amount, so nothing can be posted for it.
     FOREIGN KEY (case_id, amount) REFERENCES {schema}.decisions (case_id, amount)
 );
@@ -90,11 +95,13 @@ ALTER TABLE {schema}.cases DROP CONSTRAINT cases_status_check,
 {claims}
 INSERT INTO {schema}.invoice_claims (case_id, supplier_id, invoice_number)
     SELECT case_id, supplier_id, invoice_number FROM {schema}.postings;
+ALTER TABLE {schema}.postings ADD {has_claim};
 """
 
 
 def _filled(tables: str, permanent: tuple[str, ...]) -> str:
     tables = tables.replace("{status}", _STATUS).replace("{claims}", _CLAIMS)
+    tables = tables.replace("{has_claim}", _HAS_CLAIM)
     return tables + "".join(_TRIGGERS.replace("{table}", table) for table in permanent)
 
 
