@@ -13,6 +13,8 @@ from psycopg.rows import DictRow, dict_row
 SCHEMA = "workflow"
 TABLES = ("checkpoints", "checkpoint_blobs", "checkpoint_writes", "checkpoint_migrations")
 _SETUP = "workflow setup"
+# In seconds. A program holds a lock for a moment only, and a killed one loses it at once.
+LOCK_WAIT = 10
 
 
 @contextmanager
@@ -45,13 +47,16 @@ def _connect(url: str) -> psycopg.Connection[DictRow]:
 
 @contextmanager
 def one_at_a_time(db: psycopg.Connection[DictRow], name: str) -> Iterator[None]:
-    """Wait until no other program runs the part with this name.
+    """Wait until no other program runs the part with this name, but not for ever.
 
     It tries again and again: a waiting `pg_advisory_lock` would be a running transaction, and
     LangGraph's setup waits for those when it creates an index.
     """
     attempt = "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS got"
+    give_up = time.monotonic() + LOCK_WAIT
     while not db.execute(attempt, (name,)).fetchone()["got"]:
+        if time.monotonic() > give_up:
+            raise psycopg.errors.LockNotAvailable(f"another program is still using {name!r}")
         time.sleep(0.02)
     try:
         yield

@@ -9,7 +9,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from typing import Literal
 
 import psycopg
@@ -71,14 +71,15 @@ class CaseWorkflow(CaseStore):
     def catch_up(self, case_id: str) -> None:
         """Bring a saved case to the waiting step, if it stopped right after it was saved."""
         config = _thread(case_id, self.count_proposals(case_id))
-        with self._graph() as graph:
+        with self._graph() as graph, _alone(graph, config):
             state = _read(graph, config)
             if state is None or state.next != ("save",):
                 return
             saved = self.load(case_id)
             files = CaseFiles(saved.proposal.records, saved.pdf)
-            if self._saved_number(state.values, files) is None:
-                # Another program saved its own proposal first.
+            current = state.values.get("version") == GRAPH_VERSION
+            if not current or self._saved_number(state.values, files) is None:
+                # Another version wrote it, or another program saved its own proposal first.
                 _forget(graph, config)
             else:
                 graph.invoke(None, config, context=files, durability="sync")
@@ -156,8 +157,7 @@ class CaseWorkflow(CaseStore):
 
     def _move(self, case_id: str, proposal_id: int) -> None:
         config = _thread(case_id, self.count_proposals(case_id))
-        thread_id = config["configurable"]["thread_id"]
-        with self._graph() as graph, one_at_a_time(graph.checkpointer.conn, thread_id):
+        with self._graph() as graph, _alone(graph, config):
             state = _read(graph, config)
             usable = (
                 state is not None
@@ -271,10 +271,15 @@ def _thread(case_id: str, number: int) -> RunnableConfig:
     return {"configurable": {"thread_id": f"{case_id}/{number}"}}
 
 
+def _alone(graph: CompiledStateGraph, config: RunnableConfig) -> AbstractContextManager[None]:
+    return one_at_a_time(graph.checkpointer.conn, config["configurable"]["thread_id"])
+
+
 def _read(graph: CompiledStateGraph, config: RunnableConfig) -> StateSnapshot | None:
     """None if the thread is there but another version wrote something that this one cannot read."""
     try:
-        return graph.get_state(config)
+        # With the steps inside `propose`, which have checkpoints of their own.
+        return graph.get_state(config, subgraphs=True)
     except psycopg.Error:
         raise
     except Exception:

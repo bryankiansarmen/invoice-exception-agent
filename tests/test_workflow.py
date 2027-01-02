@@ -13,9 +13,10 @@ from fakes import FakeModel, call, printed, says, word_search
 from langgraph.checkpoint.postgres import PostgresSaver
 from langgraph.types import Command
 
+from invoice_agent import checkpoints as checkpoints_module
 from invoice_agent import workflow as workflow_module
 from invoice_agent.cases import CaseError, CaseStore, DatabaseProblem
-from invoice_agent.checkpoints import clear_checkpoints
+from invoice_agent.checkpoints import clear_checkpoints, one_at_a_time, open_checkpoints
 from invoice_agent.generator import generate
 from invoice_agent.llm import ModelError
 from invoice_agent.pdf import render_invoice
@@ -68,6 +69,13 @@ def _forget_cases(url):
 def _checkpoints_off(url):
     raise psycopg.OperationalError("gone")
     yield
+
+
+@contextmanager
+def _held(url, thread):
+    """Another program moves the thread, and does not finish."""
+    with open_checkpoints(url) as saver, one_at_a_time(saver.conn, thread):
+        yield
 
 
 def _stop_after_saving(monkeypatch, workflow, saved_model="fake"):
@@ -124,6 +132,17 @@ def test_a_stopped_case_starts_again_if_something_changed(workflow, monkeypatch,
     assert (result.status, asked) == ("proposed", 2)
 
 
+def test_a_stopped_case_starts_again_if_its_steps_cannot_be_read(workflow, database_url):
+    """The steps before the saving have checkpoints of their own, inside the thread."""
+    with pytest.raises(ModelError):
+        _propose(workflow, READ, BUSY)
+    with psycopg.connect(database_url) as db:
+        damage = "UPDATE workflow.checkpoints SET checkpoint = '{}' WHERE checkpoint_ns <> ''"
+        assert db.execute(damage).rowcount > 0
+    result, asked = _propose(workflow)
+    assert (result.status, asked) == ("proposed", 2)
+
+
 def test_a_stop_after_saving_leaves_one_proposal(workflow, database_url, monkeypatch):
     _stop_after_saving(monkeypatch, workflow)
     assert _state(workflow, "case-001/1").next == ("save",)
@@ -140,6 +159,25 @@ def test_catching_up_forgets_a_thread_about_another_proposal(workflow, database_
     workflow.catch_up("case-001")
     assert _proposals(database_url) == 1
     assert _state(workflow, "case-001/1").values == {}
+
+
+def test_catching_up_forgets_a_thread_of_another_version(workflow, monkeypatch):
+    _stop_after_saving(monkeypatch, workflow)
+    monkeypatch.setattr(workflow_module, "GRAPH_VERSION", 2)
+    workflow.catch_up("case-001")
+    assert _state(workflow, "case-001/1").values == {}
+    number = workflow.load("case-001").proposal.proposal_id
+    assert workflow.approve("case-001", number, "Ana") == "posted"
+
+
+def test_catching_up_waits_for_a_program_that_moves_the_thread(workflow, database_url, monkeypatch):
+    _stop_after_saving(monkeypatch, workflow)
+    monkeypatch.setattr(checkpoints_module, "LOCK_WAIT", 0.1)
+    with _held(database_url, "case-001/1"):
+        with pytest.raises(DatabaseProblem, match="another program"):
+            workflow.catch_up("case-001")
+    workflow.catch_up("case-001")
+    assert _state(workflow, "case-001/1").next == ("wait",)
 
 
 def test_catching_up_leaves_a_waiting_thread_alone(workflow):
@@ -194,8 +232,10 @@ def test_a_nul_character_can_be_saved(workflow):
     found = call("submit_finding", clause_id=None, reason="None\x00 fits.")
     result, _ = _propose(workflow, says(printed(CASE.invoice, lines=lines)), found)
     assert "\x00" in result.reason and "\x00" in result.invoice.lines[0].description
-    assert workflow.load("case-001").proposal.result == result
+    saved = workflow.load("case-001").proposal
+    assert saved.result == result
     assert _state(workflow, "case-001/1").next == ("wait",)
+    assert workflow.approve("case-001", saved.proposal_id, "Ana") == "posted"
 
 
 def test_the_checkpoints_hold_neither_the_pdf_nor_the_records(workflow, database_url):
@@ -369,6 +409,18 @@ def test_an_approval_counts_if_the_checkpoints_cannot_be_opened(
     assert workflow.resume() == [("case-001", "posted")]
     assert _count_postings(database_url) == 1
     assert workflow.resume() == []
+
+
+def test_an_approval_does_not_wait_forever_for_another_program(
+    workflow, database_url, monkeypatch, caplog
+):
+    number = _proposed(workflow)
+    monkeypatch.setattr(checkpoints_module, "LOCK_WAIT", 0.1)
+    with _held(database_url, "case-001/1"):
+        assert workflow.approve("case-001", number, "Ana") == "approved"
+    assert "another program" in caplog.text
+    assert workflow.resume() == [("case-001", "posted")]
+    assert _count_postings(database_url) == 1
 
 
 def test_a_posting_without_its_checkpoint_is_not_repeated(workflow, database_url, monkeypatch):
